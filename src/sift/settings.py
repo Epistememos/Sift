@@ -14,3 +14,7 @@ class Settings:
     # A marker in both lists counts as an error.
     missing_values: tuple[str, ...] = ("", "nan", "na", "n/a", "#n/a", "null")
     error_values: tuple[str, ...] = ()
+
+    # Statistics. A few spikes outside these percentiles do not decide the entropy or the roughness.
+    usual_percentiles: tuple[float, float] = (1, 99)
+    entropy_bins: int = 64

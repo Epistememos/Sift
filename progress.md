@@ -4,6 +4,14 @@ Most recent first.
 
 ## Log
 
+### 2026-12-29: statistics (step 4 of 7)
+
+- **Changed:** `stats.py` has four functions: `timing`, `basic_stats`, `entropy` and `texture`. `settings.py` holds the bins and percentiles.
+- **Why:** these are the numbers in each channel's profile, and step 5 builds on them.
+- **Tests:** 101 pass (36 new), and they fail on 14 deliberately broken versions.
+- **Found:** NumPy alone gave 234 of 504 constant channels a wrong mean or a non-zero standard deviation. Subtracting the median first fixes it.
+- **Next:** step 5, dead and stuck channels.
+
 ### 2026-12-29: loading CSV files (step 3 of 7)
 
 - **Changed:** `load.py` reads exact times and sorts cells into readings, missing and errors. `settings.py` holds the options.
@@ -22,6 +30,15 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Which statistics (2026-12-29)
+
+- Added to the first list: median, distinct values, unchanged share and roughness (size of the changes between readings, compared with the overall spread).
+- **Why:** on 9 kinds of simulated sensor with random units, min, max, mean and standard deviation recognized 43%. Entropy and the three behavior measures recognized 99.6%, and removing any one made it worse. Real recordings still have to confirm this.
+- **Median:** 0.2% spikes moved a mean of 200 by 9.6, and the median by 0.001.
+- **Two sample rates:** the typical one is right with gaps, the average one is right when the file rounds its times.
+- **Rejected:** skewness and kurtosis (10 spikes in 10,000 readings change them completely), the full catch22 list (chosen on short, aligned signals), and fixed time windows (test phases will be better ones).
+- **Sources:** catch22 (arXiv 1901.10200) and Hong et al. on sensor types in buildings (arXiv 1509.00498).
 
 ### Checks around Polars (2026-12-29)
 
