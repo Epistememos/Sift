@@ -1,0 +1,74 @@
+# Progress
+
+Most recent first.
+
+## Log
+
+### 2026-12-29: project setup and synthetic dataset (steps 1 and 2 of 7)
+
+- **Changed:** Python 3.13 project locked with uv, and a seeded generator with 14 channels and an answer key.
+- **Why:** the right answers are fixed before any detection code exists.
+- **Tests:** 15 pass, and they fail on 5 deliberately broken generators.
+- **Next:** step 3, loading the CSV file.
+
+## Design decisions
+
+Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Smaller choices (2026-12-29)
+
+- Commas and decimal points only. A semicolon file or duplicate column names stop with an error.
+- Standard deviation uses n - 1. Jitter is the median distance from the typical time step.
+- Blank or error cells do not split a frozen stretch.
+- Results go to `<input name>.profile.json`, or to `--output`.
+- The whole file has to fit in memory.
+
+### Missing values and errors (2026-12-29)
+
+- Blank, `NaN`, `NA`, `N/A`, `#N/A` and `null` are missing. Other text and infinite values are errors. Each marker is counted by its exact text, and `--missing-value` and `--error-value` change the groups.
+- Cells are read as text first. Reading them as numbers turns `ERR` into a blank or fails.
+- A channel is flagged if it freezes or stops within 2 time steps of an error. "Stopped" means no valid reading for at least 1 second and 100 time steps.
+- The flag says "after an error", not "caused by". With 5% random errors, 71 of 300 freezes were linked by coincidence.
+- Columns without numbers are listed but not profiled. The largest gap includes the start and end of the file.
+- **Rejected:** stopping at the first bad cell, and converting text such as `OPEN` to numbers.
+
+### Timestamp column and precision (2026-12-28)
+
+- The first column, in seconds or ISO 8601 dates, unless `--time-column` or `--time-unit` says otherwise. Nothing is guessed.
+- Times are stored as whole nanoseconds. Ordinary decimals read a 1,000,000 Hz clock as 1,048,576 Hz.
+- **Limit:** a millisecond file read without `--time-unit ms` is misread. The summary shows the unit and sample rate so it can be spotted.
+
+### Output (2026-12-28)
+
+- A terminal summary of flagged channels (`--all` for every channel) and one JSON file with everything.
+- The same data and settings give an identical file. A value that cannot be calculated is `null`.
+- **Rejected:** a Markdown report and JSON Lines, as extra formats with no need yet.
+
+### Dead and stuck channels (2026-12-28)
+
+- **Dead:** every reading is the same.
+- **Stuck:** one value held for at least 1 second and 100 times longer than is typical for that channel. The typical run is the sample-weighted median, without the longest run. Suspected from 100, strongly suspected from 1,000.
+- **Not assessable:** fewer than 10 value changes, such as a valve. This cutoff is untested.
+- **Why:** channels are unlabeled, so each one sets its own reference. Freezes scored 100 or more, healthy channels 50 or less.
+- Never called "definite": a healthy sensor idle at 0 for 60 s scored 6,000, more than a real 10 s freeze.
+- **Rejected:** a fixed time limit and a sliding window. Both wrongly flagged valves and setpoints.
+- **Limits:** misses a frozen sensor that still carries noise, and a channel frozen several times for most of the test.
+
+### Entropy (2026-12-28)
+
+- 64 equal bins from the 1st to the 99th percentile, with outliers counted in the edge bins. If that range is zero, min to max.
+- **Why:** min to max collapses with a few spikes (4.97 to 0.02 bits). Bins sized from the data (Freedman-Diaconis) make longer recordings score higher. A 0.1 to 99.9 range failed at 0.2% spikes.
+- Never used to flag a channel: a 10 s burn in a one-hour recording scored about the same as an idle channel.
+- **Limits:** fails above 1% spikes on one side, and reads slightly low below 1,000 samples.
+
+### Irregular timestamps (2026-12-28)
+
+- Raw timestamps are kept and the irregularity is measured. Resampling would invent values and hide gaps.
+- Sample rate is 1 / median time step, over each channel's own readings.
+- A backwards, missing or unreadable time stops with an error naming the row. Duplicates are counted.
+
+### Python and dependencies (2026-12-28)
+
+- Python 3.13, because ruptures (planned for splitting tests into phases) does not support 3.14.
+- Polars for loading, NumPy for calculations, pytest for development only. SciPy will come with spectra.
+- Numeric functions take arrays and return results, so a slow one can be moved to Numba or Rust.

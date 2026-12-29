@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Generated outputs
+*.profile.json
+
+# Data files: synthetic data is recreated from its seed
+*.csv
+*.parquet
+*.h5
+*.hdf5
+*.tdms
+/data/
