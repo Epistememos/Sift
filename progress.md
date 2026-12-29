@@ -4,6 +4,14 @@ Most recent first.
 
 ## Log
 
+### 2026-12-29: dead, stuck and stopped channels (step 5 of 7)
+
+- **Changed:** `faults.py` flags channels and gives the evidence: rows, duration, held value, repeats and score. `settings.py` holds the limits.
+- **Why:** this is the main purpose of the first version.
+- **Tests:** 144 pass (43 new), and they fail on 19 deliberately broken versions. Every channel matches the answer key on 5 seeds.
+- **Added while building:** a column of blanks only is called "empty" instead of "not numeric".
+- **Next:** step 6, channel profiles and the JSON file.
+
 ### 2026-12-29: statistics (step 4 of 7)
 
 - **Changed:** `stats.py` has four functions: `timing`, `basic_stats`, `entropy` and `texture`. `settings.py` holds the bins and percentiles.
@@ -30,6 +38,15 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### A stuck limit that adapts to the channel (2026-12-29)
+
+- Changes the rule of 2026-12-28. A stretch is also suspected from a score of 20, if it is at least 4 times longer than the channel's next longest stretch.
+- **Why:** the score counts readings, so a sensor at 1 Hz had to freeze for 100 s to be flagged. Now it takes 20 s.
+- **Rejected:** adjusting the limit by sample rate. It wrongly flagged 52% of healthy 1 Hz sensors that are quiet and then active, against 18% before.
+- **Why 4 times:** none of 12,000 healthy coarse sensors were flagged. 3 times flagged 3 of them, but found more freezes (93% instead of 72%).
+- The longest stretch and its score are reported for every channel, so near misses stay visible.
+- **Limits:** 18 to 28% of healthy sensors that are quiet and then active are flagged. Two similar freezes in a slow channel hide each other. All figures come from simulated signals.
 
 ### Which statistics (2026-12-29)
 

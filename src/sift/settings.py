@@ -18,3 +18,18 @@ class Settings:
     # Statistics. A few spikes outside these percentiles do not decide the entropy or the roughness.
     usual_percentiles: tuple[float, float] = (1, 99)
     entropy_bins: int = 64
+
+    # Dead and stuck channels. The score is how long a value was held, compared with what is
+    # typical for the channel. The lead compares it with the channel's longest other stretch.
+    min_changes: int = 10  # with fewer value changes, nothing is typical: not assessable
+    stuck_min_seconds: float = 1
+    stuck_score: float = 100
+    stuck_strong_score: float = 1_000
+    # A lower score is enough when no other stretch comes close. Slow sensors need this.
+    stuck_alone_score: float = 20
+    stuck_alone_lead: float = 4
+
+    # Errors. Steps are the channel's typical time between readings.
+    error_link_steps: float = 2  # how close an error must be to a freeze or a stop
+    stop_min_seconds: float = 1
+    stop_min_steps: float = 100
