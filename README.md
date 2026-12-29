@@ -6,7 +6,7 @@ Sift uses statistics only, with no AI or machine learning models. The same data 
 
 ## Status
 
-**Early development: nothing is profiled yet.** The project is set up, with a synthetic test recording that contains known faults.
+**Early development: nothing is profiled yet.** Sift can load a CSV file from Python code, with exact times, and sort its cells into readings, missing cells and errors.
 
 The first version is being built. It will:
 
@@ -37,7 +37,7 @@ There is no command to run yet.
 uv run pytest
 ```
 
-The tests use a synthetic recording: 2 minutes at 100 Hz with 14 channels, some healthy and some with planted faults, plus an answer key saying what Sift should report for each one. For now, the tests only check that the recording itself is correct.
+The tests use a synthetic recording: 2 minutes at 100 Hz with 14 channels, some healthy and some with planted faults, plus an answer key saying what Sift should report for each one. For now, the tests check the recording itself and the loading of files, including broken ones.
 
 To write the recording to `synthetic.csv` and look at it:
 
@@ -49,4 +49,8 @@ The same seed always gives the same file. Use `--seed` to get a different one.
 
 ## Known limits
 
+- Files must have commas between columns, a decimal point, and channel names on the first line. Lines of information or units around the names have to be removed by hand.
+- Loading needs memory of about 4 times the file size.
+- Whole numbers above about 9 million billion lose their last digits.
+- A last line cut off in the middle of a number cannot be detected.
 - Python 3.13 only. ruptures, a library planned for a later step, does not support 3.14 yet.

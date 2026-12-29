@@ -4,6 +4,14 @@ Most recent first.
 
 ## Log
 
+### 2026-12-29: loading CSV files (step 3 of 7)
+
+- **Changed:** `load.py` reads exact times and sorts cells into readings, missing and errors. `settings.py` holds the options.
+- **Why:** everything after this trusts the loaded data, and Polars alone can lose lines, rename channels or misread dates without an error.
+- **Tests:** 65 pass (50 new), and they fail on 8 deliberately broken loaders.
+- **Speed:** a 237 MB file loads in under a second. Memory peaks at 4.3 times the file size, of which Polars alone takes 3.
+- **Next:** step 4, statistics.
+
 ### 2026-12-29: project setup and synthetic dataset (steps 1 and 2 of 7)
 
 - **Changed:** Python 3.13 project locked with uv, and a seeded generator with 14 channels and an answer key.
@@ -14,6 +22,13 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Checks around Polars (2026-12-29)
+
+- Polars only reads the file. NumPy does all the calculations, because the two treat blanks and standard deviation differently.
+- **Stops with the line number:** lost lines (stray quote marks), lines that are too long, repeated names. A file that is not UTF-8 stops too, unless `--encoding` is given.
+- **Accepted:** spaces around cells, blank lines at the end, a comma at the end of every line. A column with readings but no name becomes `unnamed_1`, `unnamed_2` and so on.
+- Only ISO dates are accepted. Polars reads `01/02/2026` as 1 February without asking.
 
 ### Smaller choices (2026-12-29)
 
