@@ -62,7 +62,7 @@ def test_every_channel_matches_the_answer_key(report: dict) -> None:
         channel = report["channels"][name]
         assert set(channel["flags"]) == set(expected.findings), name
         if expected.rows:
-            evidence = [*channel["stuck"], *channel["stops"]] or [channel["longest_stretch"]]
+            evidence = [*channel["stuck"], *channel["silences"]] or [channel["longest_stretch"]]
             lines = [(item["first_line"], item["last_line"]) for item in evidence]
             assert lines == [(expected.rows[0] + 2, expected.rows[1] + 2)], name
 
@@ -83,11 +83,12 @@ def test_evidence_can_be_found_in_the_csv_file(report: dict, csv_path: Path) -> 
             held = [float(row[column]) for row in cells if row[column] not in ("", "ERR")]
             assert held == [item["value"]] * item["repeats"], name
             checked += 1
-        for item in channel["stops"]:
+        for item in channel["silences"]:
             cells = [line.split(",")[column] for line in lines[item["first_line"] - 1 : item["last_line"]]]
-            assert cells[0] == "ERR" and set(cells) <= {"", "ERR"}
+            assert set(cells) <= {"", "ERR"}
+            assert (cells[0] == "ERR") == item["after_error"]
             checked += 1
-    assert checked == 18  # 13 longest stretches, 4 stuck and 1 stop
+    assert checked == 20  # 14 longest stretches, 4 stuck and 2 silences
 
 
 def test_every_cell_is_counted_once(report: dict) -> None:

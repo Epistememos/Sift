@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2026-12-29: the `sift` command (step 7 of 7)
+
+- **Changed:** `cli.py` adds the `sift` command, its options and the summary. The README now explains how to use it.
+- **Changed after tests on real recordings:** channels without readings are flagged as silent, channels that never changed are listed apart, and times are written in days, hours and minutes.
+- **Why:** using Sift no longer needs Python code. This completes the first version.
+- **Tests:** 234 pass (63 new), and they fail on 73 deliberately broken versions, old and new. The packaged version, installed in a clean environment, gives the same JSON file.
+- **Found:** on Windows, a symbol such as Ω stopped the command when its output was saved to a file. It now prints `?`, and the JSON file keeps the symbol.
+- **Next:** decide what comes after the first version.
+
 ### 2026-12-29: channel profiles and JSON file (step 6 of 7)
 
 - **Changed:** `profile.py` runs every calculation on every channel. `report.py` writes the JSON file, with times as written in the input and line numbers.
@@ -47,6 +56,26 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Tests on real recordings (2026-12-29)
+
+The recordings are public but not in this repository.
+
+- **NASA ADAPT** (spacecraft power test bench, 16 runs, faults logged by NASA): 9 of 16 stuck sensors found, each from the exact line. One real miss: the light sensor of run 451, which had already been flat just before. The other 6 look normal when seen alone, or have too few value changes.
+- **False alarms:** 16 among the 657 healthy channels that could be judged, one per run: circuits waiting to start, or almost switched off. 8 more alarms are real freezes caused by another fault.
+- **Kotzebue, Alaska** (water level): found a freeze of 178 days, which holds 4,206 of the 4,210 readings marked "fail".
+- **MetroPT-3** (train compressor, 208 MB): 7 s. All 7 measurements froze together 9 times, which points to the recorder.
+- **NOAA** (tide stations): a station without data for 28 days had no flag. This led to the silent rule.
+- **Kept:** the stuck rule. Catching run 451 would add 6 alarms, and ignoring channels with few values would hide a real compressor failure.
+- **Silent:** no reading for at least 1 second and 100 of the channel's usual steps, counted in rows, so that a pause of the whole recording is not blamed on one channel.
+- **Ideas for later:** group channels that freeze together, flag sudden jumps, compare a sensor with its earlier tests.
+
+### Options of the command (2026-12-29)
+
+- `--set NAME=VALUE` changes any limit. **Rejected:** one option per limit (12 more on the help page) and a settings file.
+- `--missing-value` and `--error-value` add to the usual markers instead of replacing them.
+- The summary shows at most 3 freezes and 3 stops per channel, the longest first. The JSON file has them all.
+- The output must end in `.json` and cannot be the recording itself, so a mistyped name never replaces data.
 
 ### Choices for the JSON file (2026-12-29)
 
@@ -92,7 +121,7 @@ Figures come from one-off tests on synthetic signals, not included in this repos
 
 - Blank, `NaN`, `NA`, `N/A`, `#N/A` and `null` are missing. Other text and infinite values are errors. Each marker is counted by its exact text, and `--missing-value` and `--error-value` change the groups.
 - Cells are read as text first. Reading them as numbers turns `ERR` into a blank or fails.
-- A channel is flagged if it freezes or stops within 2 time steps of an error. "Stopped" means no valid reading for at least 1 second and 100 time steps.
+- A channel is flagged if it freezes or stops within 2 time steps of an error. Since the tests on real recordings, a silence without an error is flagged too.
 - The flag says "after an error", not "caused by". With 5% random errors, 71 of 300 freezes were linked by coincidence.
 - Columns without numbers are listed but not profiled. The largest gap includes the start and end of the file.
 - **Rejected:** stopping at the first bad cell, and converting text such as `OPEN` to numbers.

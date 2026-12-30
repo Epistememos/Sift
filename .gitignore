@@ -33,3 +33,6 @@ Thumbs.db
 *.hdf5
 *.tdms
 /data/
+
+# Real recordings used for testing: large, and not ours to publish
+/data/

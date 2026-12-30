@@ -10,6 +10,9 @@ dependencies = [
     "polars>=2.2",
 ]
 
+[project.scripts]
+sift = "sift.cli:main"
+
 [dependency-groups]
 dev = ["pytest>=9.2"]
 

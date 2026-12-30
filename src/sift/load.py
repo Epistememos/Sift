@@ -48,8 +48,9 @@ def read_text(path: Path, encoding: str) -> str:
     try:
         return path.read_text(encoding=encoding)
     except UnicodeError:
+        name = "UTF-8" if encoding == Settings.encoding else encoding
         raise LoadError(
-            f"the file is not saved as {encoding}. For files from older Windows tools, try --encoding cp1252"
+            f"the file is not saved as {name}. For files from older Windows tools, try --encoding cp1252"
         ) from None
     except LookupError:
         raise LoadError(f"unknown encoding {encoding!r}") from None
@@ -61,6 +62,8 @@ def split_columns(text: str) -> pl.DataFrame:
     # The last line with content keeps its commas: they stand for blank cells.
     end = text.find("\n", len(text.rstrip(", \t\n")))
     text = text if end == -1 else text[:end]
+    if not text:
+        raise LoadError("the file is empty")
     lines = text.count("\n") + 1
     header = text[: text.find("\n")] if lines > 1 else text
     written = [name.strip() for name in next(csv.reader([header]), [])]

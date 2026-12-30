@@ -30,9 +30,11 @@ class Settings:
     stuck_alone_lead: float = 4
 
     # Errors. Steps are the channel's typical time between readings.
-    error_link_steps: float = 2  # how close an error must be to a freeze or a stop
-    stop_min_seconds: float = 1
-    stop_min_steps: float = 100
+    error_link_steps: float = 2  # how close an error must be to a freeze or a silence
+
+    # Silent channels: no valid reading for a long time, whether an error came first or not
+    silence_min_seconds: float = 1
+    silence_min_steps: float = 100
 
     # Report
     max_markers: int = 20  # a text column can hold thousands of different words

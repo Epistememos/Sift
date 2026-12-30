@@ -82,6 +82,9 @@ def test_errors_and_blanks_are_where_expected() -> None:
     assert DATA["FT-402"][first] == "ERR"
     assert DATA["FT-402"][first + 1 : last + 1].is_null().all()
     assert DATA["TT-202"].is_not_null().sum() == ROWS // 10
+    first, last = TRUTH["FT-404"].rows
+    assert DATA["FT-404"][first : last + 1].is_null().all()
+    assert DATA["FT-404"].null_count() == last - first + 1
 
 
 def test_unjudgeable_channels() -> None:

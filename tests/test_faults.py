@@ -57,7 +57,7 @@ def test_every_channel_matches_the_answer_key(seed: int) -> None:
     if seed == 0:  # with other seeds, the reading after a freeze can be equal by chance
         for name, expected in truth.items():
             if expected.rows:
-                evidence = [*found[name].stuck, *found[name].stops] or [found[name].longest]
+                evidence = [*found[name].stuck, *found[name].silences] or [found[name].longest]
                 assert [(e.first_row, e.last_row) for e in evidence] == [expected.rows], name
 
 
@@ -227,42 +227,74 @@ def test_error_link_uses_the_channel_rate() -> None:
 def test_stop_after_an_error() -> None:
     faults = check(noise(), errors=8_000, blanks=slice(8_001, None))
     assert faults.flags == ("stopped_after_error",)
-    (stop,) = faults.stops
-    assert (stop.first_row, stop.last_row) == (8_000, 11_999)
-    assert stop.duration_s == pytest.approx(40)
+    (silence,) = faults.silences
+    assert (silence.first_row, silence.last_row, silence.after_error) == (8_000, 11_999, True)
+    assert silence.duration_s == pytest.approx(40)
 
 
-def test_stop_that_recovers_or_begins_with_the_file() -> None:
-    recovers = check(noise(), errors=slice(8_000, 8_500)).stops
-    assert [(stop.first_row, stop.last_row) for stop in recovers] == [(8_000, 8_499)]
-    late = check(noise(), errors=slice(0, 3_000)).stops
-    assert [(stop.first_row, stop.last_row, stop.duration_s) for stop in late] == [(0, 2_999, 30)]
+def test_silence_that_recovers_or_begins_with_the_file() -> None:
+    recovers = check(noise(), errors=slice(8_000, 8_500)).silences
+    assert [(silence.first_row, silence.last_row) for silence in recovers] == [(8_000, 8_499)]
+    (late,) = check(noise(), errors=slice(0, 3_000)).silences
+    assert (late.first_row, late.last_row, late.duration_s, late.after_error) == (0, 2_999, 30, True)
 
 
-def test_silence_without_an_error_at_its_start_is_not_flagged() -> None:
-    assert check(noise(), blanks=slice(8_000, None)).flags == ()
-    assert check(noise(), errors=8_500, blanks=slice(8_000, 9_000)).flags == ()
-    assert check(noise(), errors=7_000, blanks=slice(8_000, None)).flags == ()
+@pytest.mark.parametrize("blanks", [slice(0, 3_000), slice(5_000, 8_000), slice(9_000, None)])
+def test_silence_without_an_error(blanks: slice) -> None:
+    faults = check(noise(), blanks=blanks)
+    assert faults.flags == ("silent",)
+    first, last, _ = blanks.indices(12_000)
+    assert [(silence.first_row, silence.last_row) for silence in faults.silences] == [(first, last - 1)]
+
+
+@pytest.mark.parametrize("error_row", [7_000, 8_500])
+def test_silence_is_not_linked_to_an_error_before_or_far_inside(error_row: int) -> None:
+    faults = check(noise(), errors=error_row, blanks=slice(8_000, 9_000))
+    assert faults.flags == ("silent",)
+    assert not faults.silences[0].after_error
+
+
+def test_both_kinds_of_silence_are_flagged() -> None:
+    faults = check(noise(), errors=slice(2_000, 3_000), blanks=slice(8_000, 9_000))
+    assert faults.flags == ("stopped_after_error", "silent")
 
 
 @pytest.mark.parametrize(
-    ("rate_hz", "silent", "stopped"),
+    ("rate_hz", "silent", "flagged"),
     [(1_000, 998, False), (1_000, 999, True), (1, 98, False), (1, 99, True)],
 )
-def test_limits_on_a_stop(rate_hz: float, silent: int, stopped: bool) -> None:
+def test_limits_on_a_silence(rate_hz: float, silent: int, flagged: bool) -> None:
     # A wait of 1 s at 1,000 Hz, and of 100 steps at 1 Hz.
-    faults = check(noise(), errors=slice(5_000, 5_000 + silent), rate_hz=rate_hz)
-    assert bool(faults.stops) == stopped
+    blanks = slice(5_000, 5_000 + silent)
+    assert bool(check(noise(), blanks=blanks, rate_hz=rate_hz).silences) == flagged
+    assert not check(noise(), blanks=blanks, rate_hz=rate_hz, silence_min_steps=1_001).silences
+    assert not check(noise(), blanks=blanks, rate_hz=rate_hz, silence_min_seconds=101).silences
 
 
-def test_error_before_the_last_reading_does_not_explain_a_gap() -> None:
-    # The error and the last reading share the same time, and then the recording itself has a gap.
+def test_slow_channel_is_not_silent_between_its_readings() -> None:
+    # One reading every 200 rows is slow, not silent. Without readings for 100 of those steps, it is.
+    slow = np.arange(60_000) % 200 != 0
+    assert check(noise(60_000), blanks=slow).flags == ()
+    slow[20_000:40_000] = True
+    assert check(noise(60_000), blanks=slow).flags == ("silent",)
+
+
+def test_pause_of_the_whole_recording_is_not_a_silent_channel() -> None:
+    times = np.arange(1_000) * SECOND // 100
+    times[500:] += 3_600 * SECOND
+    values = noise(1_000)
+    nothing = np.zeros(1_000, dtype=bool)
+    assert find_faults(times, Cells(values, nothing, {}, {})).flags == ()
+    values[495:505] = np.nan  # a few blanks next to the pause
+    assert find_faults(times, Cells(values, nothing, {}, {})).flags == ()
+
+
+def test_error_at_the_same_time_as_the_last_reading_does_not_explain_a_silence() -> None:
     times = np.arange(1_000) * SECOND // 100
     times[500] = times[499]
-    times[501:] += 5 * SECOND
     values, is_error = noise(1_000), np.zeros(1_000, dtype=bool)
-    is_error[499], values[499] = True, np.nan
-    assert find_faults(times, Cells(values, is_error, {}, {})).stops == ()
+    is_error[499], values[499], values[501:800] = True, np.nan, np.nan
+    assert find_faults(times, Cells(values, is_error, {}, {})).flags == ("silent",)
 
 
 def test_scattered_errors_are_not_faults() -> None:
@@ -271,5 +303,5 @@ def test_scattered_errors_are_not_faults() -> None:
 
 def test_evidence_uses_plain_numbers() -> None:
     faults = check(frozen(4_000, 500), errors=slice(8_000, 9_000))
-    for item in (faults.longest, *faults.stuck, *faults.stops):
+    for item in (faults.longest, *faults.stuck, *faults.silences):
         assert {type(number) for number in vars(item).values()} <= {int, float, bool, str, type(None)}

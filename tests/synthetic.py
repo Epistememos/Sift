@@ -128,6 +128,11 @@ def make_dataset(seed: int = 0) -> tuple[pl.DataFrame, dict[str, Truth]]:
     cells["FT-402"] = stopped
     truth["FT-402"] = Truth(("stopped_after_error",), (8_000, ROWS - 1))
 
+    silent = to_cells(noisy("FT-404", 12))
+    silent[3_000:6_000] = None
+    cells["FT-404"] = silent
+    truth["FT-404"] = Truth(("silent",), (3_000, 5_999))
+
     return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth
 
 

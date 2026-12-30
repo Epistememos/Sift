@@ -1,4 +1,4 @@
-"""Find dead, stuck and stopped channels, with the evidence for each.
+"""Find dead, stuck and silent channels, with the evidence for each.
 
 Rows count from 0 at the first line of data.
 """
@@ -30,12 +30,13 @@ class Stretch:
 
 
 @dataclass(frozen=True)
-class Stop:
-    """Rows without any valid reading, starting with an error."""
+class Silence:
+    """Many rows in a row without any valid reading."""
 
     first_row: int
     last_row: int
-    duration_s: float
+    duration_s: float  # from the last reading before to the first one after
+    after_error: bool
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ class Faults:
     flags: tuple[str, ...]
     longest: Stretch | None = None  # reported even when it is not a problem
     stuck: tuple[Stretch, ...] = ()
-    stops: tuple[Stop, ...] = ()
+    silences: tuple[Silence, ...] = ()
 
 
 def find_faults(time_ns: np.ndarray, cells: Cells, settings: Settings = Settings()) -> Faults:
@@ -52,7 +53,7 @@ def find_faults(time_ns: np.ndarray, cells: Cells, settings: Settings = Settings
     if not rows.size:
         return Faults(("not_numeric" if cells.is_error.any() else "empty",))
     step_ns = float(np.median(np.diff(time_ns[rows]))) if rows.size > 1 else 0.0
-    stops = find_stops(time_ns, rows, cells.is_error, step_ns, settings)
+    silences = find_silences(time_ns, rows, cells.is_error, step_ns, settings)
     longest, stuck = find_stuck(time_ns, rows, cells, step_ns, settings)
 
     flags = []
@@ -66,9 +67,11 @@ def find_faults(time_ns: np.ndarray, cells: Cells, settings: Settings = Settings
         flags.append(f"{max(levels, key=LEVELS.index)}_stuck")
     if any(stretch.after_error for stretch in stuck):
         flags.append("froze_after_error")
-    if stops:
+    if any(silence.after_error for silence in silences):
         flags.append("stopped_after_error")
-    return Faults(tuple(flags), longest, stuck, stops)
+    if any(not silence.after_error for silence in silences):
+        flags.append("silent")
+    return Faults(tuple(flags), longest, stuck, silences)
 
 
 def find_stuck(
@@ -135,24 +138,29 @@ def rate_runs(
     return (durations_s >= settings.stuck_min_seconds) * (suspected.astype(int) + (suspected & strongly))
 
 
-def find_stops(
+def find_silences(
     time_ns: np.ndarray, rows: np.ndarray, is_error: np.ndarray, step_ns: float, settings: Settings
-) -> tuple[Stop, ...]:
-    """Find long waits for a valid reading that begin with an error."""
-    if not step_ns or not is_error.any():
+) -> tuple[Silence, ...]:
+    """Find long waits for a valid reading, and tell which ones begin with an error."""
+    if rows.size < 2:
         return ()
     # The file's start and end count as well: a channel can be silent from the first row.
     edges_ns = np.r_[time_ns[0], time_ns[rows], time_ns[-1]]
     before, after = np.r_[-1, rows], np.r_[rows, time_ns.size]
     waits_ns = np.diff(edges_ns)
-    limit_ns = max(settings.stop_min_seconds * NS_PER_S, settings.stop_min_steps * step_ns)
-    stops = []
-    for i in np.flatnonzero(waits_ns >= limit_ns):
+    # Steps are counted in rows, because a pause of the whole recording is not this channel's fault.
+    step_rows = np.median(np.diff(rows))
+    is_long = (waits_ns >= settings.silence_min_seconds * NS_PER_S) & (
+        after - before >= settings.silence_min_steps * step_rows
+    )
+    silences = []
+    for i in np.flatnonzero(is_long):
         first, last = int(before[i]) + 1, int(after[i]) - 1
+        silent = slice(first, last + 1)
         link_end = edges_ns[i] + int(settings.error_link_steps * step_ns)
-        if has_error(time_ns[first : last + 1], is_error[first : last + 1], edges_ns[i], link_end):
-            stops.append(Stop(first, last, float(waits_ns[i] / NS_PER_S)))
-    return tuple(stops)
+        after_error = has_error(time_ns[silent], is_error[silent], edges_ns[i], link_end)
+        silences.append(Silence(first, last, float(waits_ns[i] / NS_PER_S), after_error))
+    return tuple(silences)
 
 
 def has_error(time_ns: np.ndarray, is_error: np.ndarray, start_ns: int, end_ns: int) -> bool:

@@ -1,0 +1,246 @@
+"""The `sift` command: profile a CSV file, save the JSON file and print a summary."""
+
+import argparse
+import math
+import re
+import sys
+import textwrap
+from collections.abc import Iterator
+from dataclasses import fields
+from pathlib import Path
+
+from sift.load import ISO_DATE, NS_PER_UNIT, LoadError, load_csv
+from sift.profile import profile_recording
+from sift.report import build_report, write_report
+from sift.settings import Settings
+
+# Settings that --set can change. The others have their own option.
+LIMITS = {field.name: field for field in fields(Settings) if field.type in (int, float, tuple[float, float])}
+NOT_CHECKED = {"not_assessable", "not_numeric", "empty"}
+MAX_SHOWN = 3  # stretches or silences per channel in the summary
+WIDTH = 100  # of the lists of names
+
+
+def main(arguments: list[str] | None = None) -> None:
+    options = read_options(arguments)
+    settings = make_settings(options)
+    output = options.output or Path(f"{options.file.stem}.profile.json")
+    try:
+        check_output(output, options.file)
+        recording = load_csv(options.file, settings)
+        report = build_report(options.file, recording, profile_recording(recording, settings), settings)
+        write_report(report, output)
+    except LoadError as error:
+        sys.exit(f"sift: {options.file}: {error}")
+    except OSError as error:
+        sys.exit(f"sift: {error.filename or options.file}: {error.strerror or error}")
+    except MemoryError:
+        sys.exit(f"sift: {options.file}: not enough memory. Sift needs up to 8 times the size of the file")
+    # Some terminals cannot show every character of a channel name. Print "?" instead of failing.
+    sys.stdout.reconfigure(errors="replace")
+    print("\n".join(summarize(report, options.all)))
+    print(f"\nFull profile saved in {output}")
+
+
+# Options
+
+
+def read_options(arguments: list[str] | None) -> argparse.Namespace:
+    defaults = ", ".join(f"{name}={format_limit(field.default)}" for name, field in LIMITS.items())
+    parser = argparse.ArgumentParser(
+        prog="sift",
+        description="Profile the channels of a CSV recording, and flag the ones that look dead, stuck or silent.",
+        epilog=f"Limits for --set, with their default values: {defaults}",
+        allow_abbrev=False,
+    )
+    add = parser.add_argument
+    add("file", type=Path, help="CSV file with one time column and one column per channel")
+    add("--all", action="store_true", help="also show the statistics of every channel")
+    add("--output", type=Path, metavar="FILE", help="JSON file to write (default: <file name>.profile.json, here)")
+    add("--time-column", metavar="NAME", help="column with the times (default: the first one)")
+    add("--time-unit", choices=NS_PER_UNIT, default="s", help="unit of times that are not dates (default: s)")
+    add("--encoding", default=Settings.encoding, help="how the text is saved, such as cp1252 (default: UTF-8)")
+    add("--missing-value", action="append", default=[], metavar="TEXT", help="also count this as a missing cell")
+    add("--error-value", action="append", default=[], metavar="TEXT", help="count this as an error, such as -9999")
+    add("--set", action="append", default=[], type=read_limit, metavar="NAME=VALUE", help="change a limit")
+    return parser.parse_args(arguments)
+
+
+def read_limit(text: str) -> tuple[str, object]:
+    """Read one NAME=VALUE. Every limit is a number above 0, except the pair of percentiles."""
+    name, _, value = (part.strip() for part in text.partition("="))
+    if name not in LIMITS:
+        raise argparse.ArgumentTypeError(f"there is no limit named {name!r}. Choose from: {', '.join(LIMITS)}")
+    try:
+        numbers = [float(part) for part in value.split(",")]
+    except ValueError:
+        numbers = []
+    # Whole numbers are saved like the defaults: 100, not 100.0.
+    numbers = [int(number) if number.is_integer() else number for number in numbers]
+    kind = LIMITS[name].type
+    if kind not in (int, float):
+        if len(numbers) != 2 or not 0 <= numbers[0] < numbers[1] <= 100:
+            raise argparse.ArgumentTypeError(f"{name} needs two numbers from 0 to 100, such as 1,99")
+        return name, tuple(numbers)
+    if len(numbers) != 1 or not 0 < numbers[0] < math.inf or (kind is int and not isinstance(numbers[0], int)):
+        raise argparse.ArgumentTypeError(f"{name} needs a {'whole ' if kind is int else ''}number above 0")
+    return name, numbers[0]
+
+
+def format_limit(value: object) -> str:
+    return ",".join(map(str, value)) if isinstance(value, tuple) else str(value)
+
+
+def make_settings(options: argparse.Namespace) -> Settings:
+    return Settings(
+        time_column=options.time_column,
+        time_unit=options.time_unit,
+        encoding=options.encoding,
+        missing_values=(*Settings.missing_values, *options.missing_value),
+        error_values=(*Settings.error_values, *options.error_value),
+        **dict(options.set),
+    )
+
+
+def check_output(output: Path, source: Path) -> None:
+    """Stop before any work if the JSON file could replace a recording or cannot be saved."""
+    if output.suffix.lower() != ".json":
+        sys.exit(f"sift: {output}: the output file must end in .json")
+    if output.exists() and source.exists() and output.samefile(source):
+        sys.exit(f"sift: {output}: the output file is the recording itself")
+    if not output.parent.is_dir():
+        sys.exit(f"sift: {output.parent}: this folder does not exist")
+
+
+# Summary. It only uses the content of the JSON file, so the two cannot disagree.
+
+
+def summarize(report: dict, show_all: bool) -> Iterator[str]:
+    recording, channels = report["recording"], report["channels"]
+    timing = recording["timing"]
+    is_date = re.match(ISO_DATE, recording["start"].strip())
+    unit = "dates" if is_date else f"in {report['settings']['time_unit']}"
+    rate = timing["typical_rate_hz"]
+    yield f"{report['input']['name']}: {len(channels)} channels, {recording['rows']:,} rows"
+    yield f"Time: {recording['time_column']} ({unit}), from {recording['start']} to {recording['end']}"
+    yield (
+        f"      lasts {time_in_words(recording['duration_s'])}, "
+        f"{rate_in_words(rate)}, "
+        f"largest gap {time_in_words(timing['largest_gap_s'])}, {timing['duplicates']:,} duplicate times"
+    )
+    problems, constant, unchecked = {}, {}, {}
+    for name, channel in channels.items():
+        flags = set(channel["flags"])
+        if flags - NOT_CHECKED - {"dead"}:
+            problems[name] = channel
+        elif "dead" in flags:
+            constant[name] = channel
+        elif flags:
+            unchecked[name] = channel
+    yield from list_channels("with a possible problem", problems, report["settings"])
+    yield from list_constant(constant)
+    yield from list_channels("that could not be checked", unchecked, report["settings"])
+    if show_all:
+        yield from make_table(channels)
+
+
+def list_channels(title: str, channels: dict[str, dict], settings: dict) -> Iterator[str]:
+    yield count_channels(title, channels)
+    width = max(map(len, channels), default=0)
+    for name, channel in channels.items():
+        for i, line in enumerate(explain(channel, settings)):
+            yield f"  {name if i == 0 else '':{width}}  {line}"
+
+
+def list_constant(channels: dict[str, dict]) -> Iterator[str]:
+    """Group the channels that never changed by value. Most are normal, such as switches that never moved."""
+    yield count_channels("that never changed", channels)
+    names: dict[float, list[str]] = {}
+    for name, channel in channels.items():
+        names.setdefault(channel["longest_stretch"]["value"], []).append(name)
+    # The rarest values first, because they are the most likely to be a dead sensor.
+    for value, group in sorted(names.items(), key=lambda item: len(item[1])):
+        line = f"  always {value:.10g}: {', '.join(group)}"
+        yield from textwrap.wrap(
+            line, WIDTH, subsequent_indent="    ", break_long_words=False, break_on_hyphens=False
+        )
+
+
+def count_channels(title: str, channels: dict[str, dict]) -> str:
+    return f"\n{len(channels)} channel{'' if len(channels) == 1 else 's'} {title}{':' if channels else ''}"
+
+
+def explain(channel: dict, settings: dict) -> Iterator[str]:
+    """Say in plain words why a channel is flagged, with the evidence."""
+    flags = channel["flags"]
+    if "dead" in flags:
+        yield f"dead: always {channel['longest_stretch']['value']:.10g}"
+    if "not_assessable" in flags:
+        yield f"not assessable: fewer than {settings['min_changes']} value changes"
+    if "not_numeric" in flags:
+        yield f"not numeric: contains {', '.join(list(channel['errors']['markers'])[:MAX_SHOWN])}"
+    if "empty" in flags:
+        yield "empty: only missing cells"
+
+    # With many errors, a link can be a coincidence.
+    share = f"errors are {100 * (channel['errors']['share'] or 0):.2g}% of its filled cells"
+    stuck = sorted(channel["stuck"], key=lambda stretch: -stretch["repeats"])
+    for stretch in stuck[:MAX_SHOWN]:
+        yield (
+            f"{stretch['level'].replace('_', ' ')} stuck: held {stretch['value']:.10g} "
+            f"for {time_in_words(stretch['duration_s'])}, from {stretch['start']} to {stretch['end']} "
+            f"(score {stretch['score']:,.0f}){f', after an error ({share})' if stretch['after_error'] else ''}"
+        )
+    silences = sorted(channel["silences"], key=lambda silence: -silence["duration_s"])
+    for silence in silences[:MAX_SHOWN]:
+        yield (
+            f"{'stopped after an error' if silence['after_error'] else 'silent'}: "
+            f"no reading for {time_in_words(silence['duration_s'])}, "
+            f"from {silence['start']} to {silence['end']}"
+            f"{f' ({share})' if silence['after_error'] else ''}"
+        )
+    hidden = len(stuck[MAX_SHOWN:]) + len(silences[MAX_SHOWN:])
+    if hidden:
+        yield f"and {hidden:,} more, listed in the JSON file"
+
+
+def make_table(channels: dict[str, dict]) -> Iterator[str]:
+    """Show the main statistics of every channel."""
+    titles = ("readings", "missing", "errors", "rate Hz", "min", "max", "mean", "median", "std", "entropy")
+    width = max(len("channel"), *map(len, channels))
+    yield "\nAll channels:"
+    yield f"  {'channel':{width}}" + "".join(f"{title:>12}" for title in titles)
+    for name, channel in channels.items():
+        values = channel["values"]
+        counts = (channel["readings"], channel["missing"]["count"], channel["errors"]["count"])
+        numbers = (
+            channel["timing"]["typical_rate_hz"],
+            *(values[key] for key in ("min", "max", "mean", "median", "std")),
+            channel["entropy"]["bits"],
+        )
+        cells = [f"{count:,}" for count in counts] + ["-" if n is None else f"{n:.5g}" for n in numbers]
+        yield f"  {name:{width}}" + "".join(f"{cell:>12}" for cell in cells)
+
+
+def time_in_words(seconds: float) -> str:
+    """Write a duration with its two largest units: 9.99 s, 2 min 3 s, 20 h 28 min, 150 days 22 h."""
+    # Rounded before choosing the units, so that 59.999 s becomes 1 min and not 60 s.
+    if float(f"{seconds:.3g}") < 60:
+        return f"{seconds:.3g} s"
+    if round(seconds) < 3600:
+        large, small, units = *divmod(round(seconds), 60), ("min", "s")
+    elif round(seconds / 60) < 24 * 60:
+        large, small, units = *divmod(round(seconds / 60), 60), ("h", "min")
+    else:
+        large, small, units = *divmod(round(seconds / 3600), 24), ("days", "h")
+    if (large, units[0]) == (1, "days"):
+        units = ("day", "h")
+    return f"{large:,} {units[0]}" + (f" {small} {units[1]}" if small else "")
+
+
+def rate_in_words(rate_hz: float | None) -> str:
+    if rate_hz is None:
+        return "unknown sample rate"
+    if rate_hz <= 1:
+        return f"about one row every {time_in_words(1 / rate_hz)}"
+    return f"about {rate_hz:,.0f} rows per second" if rate_hz >= 100 else f"about {rate_hz:.3g} rows per second"

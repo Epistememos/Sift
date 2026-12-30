@@ -102,7 +102,8 @@ def test_bad_time_names_the_line(times: list[str], message: str) -> None:
 @pytest.mark.parametrize(
     ("content", "message"),
     [
-        ("", "line 1: found only one column"),
+        ("", "the file is empty"),
+        ("\n,,\n", "the file is empty"),
         ("t,a\n", "the file has no readings"),
         ("t;a\n0;1,5\n", "line 1: found only one column"),
         ("t\ta\n0\t1\n", "line 1: found only one column"),
@@ -117,8 +118,8 @@ def test_bad_time_names_the_line(times: list[str], message: str) -> None:
         ("Test,12\nDate,today\nt,a\n0,1\n", "line 2: the time 'Date' is not"),
         ("t,a\n0,1\n\n2,3\n", "line 3: the time is missing"),
         (b"t,a\n0,1\n1,2\n\x00\x00\x00", "line 4: the time '\\x00\\x00\\x00' is not"),
-        ("t,T [°C]\n0,1\n".encode("cp1252"), "the file is not saved as utf-8"),
-        ("t,a\n0,1\n".encode("utf-16"), "the file is not saved as utf-8"),
+        ("t,T [°C]\n0,1\n".encode("cp1252"), "the file is not saved as UTF-8"),
+        ("t,a\n0,1\n".encode("utf-16"), "the file is not saved as UTF-8"),
     ],
 )
 def test_bad_file_stops_with_a_clear_error(tmp_path: Path, content: str | bytes, message: str) -> None:

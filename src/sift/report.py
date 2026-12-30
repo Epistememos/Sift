@@ -11,7 +11,7 @@ from pathlib import Path
 
 import polars as pl
 
-from sift.faults import Stop, Stretch
+from sift.faults import Silence, Stretch
 from sift.load import Recording, line_number
 from sift.profile import ChannelProfile, Profile
 from sift.settings import Settings
@@ -59,7 +59,7 @@ def describe_channel(channel: ChannelProfile, time_text: pl.Series, max_markers:
         "texture": asdict(channel.texture),
         "longest_stretch": locate(faults.longest, time_text) if faults.longest else None,
         "stuck": [locate(stretch, time_text) for stretch in faults.stuck],
-        "stops": [locate(stop, time_text) for stop in faults.stops],
+        "silences": [locate(silence, time_text) for silence in faults.silences],
     }
 
 
@@ -69,7 +69,7 @@ def describe_markers(counts: dict[str, int], max_markers: int) -> dict:
     return {"count": sum(counts.values()), "markers": listed, "other_markers": len(counts) - len(listed)}
 
 
-def locate(evidence: Stretch | Stop, time_text: pl.Series) -> dict:
+def locate(evidence: Stretch | Silence, time_text: pl.Series) -> dict:
     """Replace row numbers by what a person can look up: times as written, and lines in the file."""
     fields = asdict(evidence)
     first, last = fields.pop("first_row"), fields.pop("last_row")
