@@ -6,7 +6,7 @@ Sift uses statistics only, with no AI or machine learning models. The same data 
 
 ## Status
 
-**Early development: there is no command yet.** From Python code, Sift can load a CSV file with exact times, sort its cells into readings, missing cells and errors, calculate the statistics of a channel, and flag dead, stuck and stopped channels.
+**Early development: there is no command yet.** From Python code, Sift can load a CSV file with exact times, sort its cells into readings, missing cells and errors, calculate the statistics of every channel, flag dead, stuck and stopped channels, and save it all in a JSON file.
 
 The first version is being built. It will:
 
@@ -38,7 +38,7 @@ There is no command to run yet.
 uv run pytest
 ```
 
-The tests use a synthetic recording: 2 minutes at 100 Hz with 14 channels, some healthy and some with planted faults, plus an answer key saying what Sift should report for each one. For now, the tests check the recording itself, the loading of files, including broken ones, the statistics and the fault rules.
+The tests use a synthetic recording: 2 minutes at 100 Hz with 14 channels, some healthy and some with planted faults, plus an answer key saying what Sift should report for each one. For now, the tests check the recording itself, the loading of files, including broken ones, the statistics, the fault rules and the JSON file.
 
 To write the recording to `synthetic.csv` and look at it:
 
@@ -51,7 +51,7 @@ The same seed always gives the same file. Use `--seed` to get a different one.
 ## Known limits
 
 - Files must have commas between columns, a decimal point, and channel names on the first line. Lines of information or units around the names have to be removed by hand.
-- Loading needs memory of about 4 times the file size.
+- Memory: 6 to 8 times the file size in our tests, on files of 150 to 200 MB.
 - Whole numbers above about 9 million billion lose their last digits.
 - A last line cut off in the middle of a number cannot be detected.
 - A stuck flag is a suspicion, not a proof. A healthy sensor that stays quiet for a long time before the test can be flagged too.

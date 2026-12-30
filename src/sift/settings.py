@@ -33,3 +33,6 @@ class Settings:
     error_link_steps: float = 2  # how close an error must be to a freeze or a stop
     stop_min_seconds: float = 1
     stop_min_steps: float = 100
+
+    # Report
+    max_markers: int = 20  # a text column can hold thousands of different words

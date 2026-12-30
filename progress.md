@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2026-12-29: channel profiles and JSON file (step 6 of 7)
+
+- **Changed:** `profile.py` runs every calculation on every channel. `report.py` writes the JSON file, with times as written in the input and line numbers.
+- **Why:** each piece handled a single channel. This makes a complete profile that can be checked against the original file.
+- **Fixed:** the loader refused a file with a single row ending in a blank cell.
+- **Tests:** 171 pass (27 new, 12 of them for that fix), and they fail on 19 deliberately broken versions.
+- **Speed:** a 197 MB file with 24 channels takes 2.3 s. 3,000 channels of 5,000 rows take 9 s, because each channel has a fixed cost of about 3 ms.
+- **Next:** step 7, the `sift` command and its summary.
+
 ### 2026-12-29: dead, stuck and stopped channels (step 5 of 7)
 
 - **Changed:** `faults.py` flags channels and gives the evidence: rows, duration, held value, repeats and score. `settings.py` holds the limits.
@@ -38,6 +47,13 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Choices for the JSON file (2026-12-29)
+
+- **Four channels at once.** 8 was faster on long channels (1.3 s against 1.4 to 2.2 s) but slower on short ones, and used 0.4 to 0.6 GB more memory on a 154 MB file.
+- Numbers are saved in full. Turning off the processor's faster instructions changed none of 735 numbers. Other processors and systems are untested.
+- At most 20 different missing or error texts are listed per channel, and the others are counted. A comment column could otherwise fill the file.
+- The share of errors leaves blank cells out, because a slow sensor in a fast file is mostly blank.
 
 ### A stuck limit that adapts to the channel (2026-12-29)
 

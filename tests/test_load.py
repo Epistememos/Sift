@@ -42,6 +42,14 @@ def test_synthetic_recording_loads_exactly(tmp_path: Path) -> None:
             assert np.isfinite(parsed.values).sum() == ROWS - blanks - errors
 
 
+@pytest.mark.parametrize("ending", ["", "\n", "\n\n", "\n,,\n , ,\n"])
+@pytest.mark.parametrize("row", ["5,1,", "5,,", "5,,2"])
+def test_only_row_can_end_with_blank_cells(tmp_path: Path, row: str, ending: str) -> None:
+    recording = load(tmp_path, f"t,a,b\n{row}{ending}")
+    assert recording.time_text.to_list() == ["5"]
+    assert recording.channels.rows() == [tuple(cell or None for cell in row.split(",")[1:])]
+
+
 # Times
 
 

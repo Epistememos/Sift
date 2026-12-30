@@ -58,7 +58,9 @@ def read_text(path: Path, encoding: str) -> str:
 def split_columns(text: str) -> pl.DataFrame:
     """Split the text into named columns, and stop if any line was lost or misread."""
     # Blank lines at the end are harmless. Excel can also leave rows made only of commas.
-    text = text.rstrip(", \t\n")
+    # The last line with content keeps its commas: they stand for blank cells.
+    end = text.find("\n", len(text.rstrip(", \t\n")))
+    text = text if end == -1 else text[:end]
     lines = text.count("\n") + 1
     header = text[: text.find("\n")] if lines > 1 else text
     written = [name.strip() for name in next(csv.reader([header]), [])]
