@@ -4,6 +4,12 @@ Most recent first.
 
 ## Log
 
+### 2026-12-31: design of the Segment step, first three choices
+
+- **Changed:** this file only. No Segment code exists yet.
+- **Why:** the choices rest on trials with the 4 rocket firings and the compressor recording (see the decisions).
+- **Next:** choose the shortest phase, how close in time channels must change to count as together, and how shared freezes are left out. Then split the work into steps.
+
 ### 2026-12-31: test on rocket engine data
 
 - **Tested:** 8 files, with 4 engine firings and 4 noise tests at 1,000 Hz. All limits unchanged, no false alarm. No sensor is frozen in these files, so they say nothing about detection.
@@ -74,6 +80,15 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Splitting a recording into phases (2026-12-31, in progress)
+
+- **What starts a phase:** several channels that change together. A change in a single channel is reported but starts nothing. Two columns with the same signal in different units count as one channel. The user can also name the channels to use.
+- **How a change is found:** each channel is either high or low, compared with its own usual levels. In trials, this found exactly one start and one end in each of the 4 firings. Comparing the values just before and just after each row, or using the `ruptures` library, cut a firing into many pieces, because thrust falls all the way through it.
+- **Which channels count:** only those with a clear low and a clear high level, far apart compared with their noise. The others are cut into the same phases, and the report says why they had no say. If no channel qualifies, Sift says it cannot split the recording.
+- **Still to test:** the limit of that check. On the compressor, H1 and TP2 spend 0 to 1% of the time between their levels, the motor current 30%, TP3 44% and the oil temperature 57%.
+- **Known limit:** a channel with three levels, such as the motor current, is only seen as high or low.
+- **Names:** a number for each phase and a letter for each pattern of high and low, with the pattern written next to it. Sift never guesses a meaning such as "firing". Numbers alone would hide that the 21,491 phases found on the compressor follow only 14 patterns. Letters follow the order of appearance, so they cannot be compared between files.
 
 ### Files without times, and short lines (2026-12-31)
 
