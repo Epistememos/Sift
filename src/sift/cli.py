@@ -61,11 +61,25 @@ def read_options(arguments: list[str] | None) -> argparse.Namespace:
     add("--output", type=Path, metavar="FILE", help="JSON file to write (default: <file name>.profile.json, here)")
     add("--time-column", metavar="NAME", help="column with the times (default: the first one)")
     add("--time-unit", choices=NS_PER_UNIT, default="s", help="unit of times that are not dates (default: s)")
+    add("--rate", type=read_rate, metavar="HZ", help="for a file without times: how many rows per second it has")
     add("--encoding", default=Settings.encoding, help="how the text is saved, such as cp1252 (default: UTF-8)")
     add("--missing-value", action="append", default=[], metavar="TEXT", help="also count this as a missing cell")
     add("--error-value", action="append", default=[], metavar="TEXT", help="count this as an error, such as -9999")
     add("--set", action="append", default=[], type=read_limit, metavar="NAME=VALUE", help="change a limit")
-    return parser.parse_args(arguments)
+    options = parser.parse_args(arguments)
+    if options.rate and (options.time_column or options.time_unit != "s"):
+        parser.error("--rate is for files without times: it cannot be used with --time-column or --time-unit")
+    return options
+
+
+def read_rate(text: str) -> float:
+    try:
+        rate = float(text)
+    except ValueError:
+        rate = 0
+    if not 0 < rate < math.inf:
+        raise argparse.ArgumentTypeError("it needs a number above 0, such as 1000")
+    return rate
 
 
 def read_limit(text: str) -> tuple[str, object]:
@@ -99,6 +113,7 @@ def make_settings(options: argparse.Namespace) -> Settings:
     return Settings(
         time_column=options.time_column,
         time_unit=options.time_unit,
+        rate_hz=options.rate,
         encoding=options.encoding,
         missing_values=(*Settings.missing_values, *options.missing_value),
         error_values=(*Settings.error_values, *options.error_value),
@@ -121,17 +136,8 @@ def check_output(output: Path, source: Path) -> None:
 
 def summarize(report: dict, show_all: bool) -> Iterator[str]:
     recording, channels = report["recording"], report["channels"]
-    timing = recording["timing"]
-    is_date = re.match(ISO_DATE, recording["start"].strip())
-    unit = "dates" if is_date else f"in {report['settings']['time_unit']}"
-    rate = timing["typical_rate_hz"]
     yield f"{report['input']['name']}: {len(channels)} channels, {recording['rows']:,} rows"
-    yield f"Time: {recording['time_column']} ({unit}), from {recording['start']} to {recording['end']}"
-    yield (
-        f"      lasts {time_in_words(recording['duration_s'])}, "
-        f"{rate_in_words(rate)}, "
-        f"largest gap {time_in_words(timing['largest_gap_s'])}, {timing['duplicates']:,} duplicate times"
-    )
+    yield from describe_times(recording, report["settings"])
     problems, constant, unchecked = {}, {}, {}
     for name, channel in channels.items():
         flags = set(channel["flags"])
@@ -151,6 +157,21 @@ def summarize(report: dict, show_all: bool) -> Iterator[str]:
     yield from list_channels("that could not be checked", unchecked, report["settings"])
     if show_all:
         yield from make_table(channels)
+
+
+def describe_times(recording: dict, settings: dict) -> Iterator[str]:
+    timing, duration = recording["timing"], time_in_words(recording["duration_s"])
+    if recording["time_column"] is None:
+        yield f"Time: calculated from the row number, at {settings['rate_hz']:,.10g} rows per second"
+        yield f"      from 0 to {recording['end']} s, lasts {duration}. Gaps in the recording cannot be seen"
+        return
+    unit = "dates" if re.match(ISO_DATE, recording["start"].strip()) else f"in {settings['time_unit']}"
+    yield f"Time: {recording['time_column']} ({unit}), from {recording['start']} to {recording['end']}"
+    yield (
+        f"      lasts {duration}, "
+        f"{rate_in_words(timing['typical_rate_hz'])}, "
+        f"largest gap {time_in_words(timing['largest_gap_s'])}, {timing['duplicates']:,} duplicate times"
+    )
 
 
 def list_freezes(freezes: list[dict]) -> Iterator[str]:

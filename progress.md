@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2026-12-31: test on rocket engine data
+
+- **Tested:** 8 files, with 4 engine firings and 4 noise tests at 1,000 Hz. All limits unchanged, no false alarm. No sensor is frozen in these files, so they say nothing about detection.
+- **Fixed:** when the first line had fewer values than the header has names, the loader blamed quote marks that did not exist. Blank cells can now be left out in any line, and a header with too many names gets a clear message.
+- **Added:** `--rate`, because 4 of the 8 files have no times. The JSON file has no time column in that case, so calculated times cannot pass for written ones.
+- **Tests:** 308 pass (25 new), and they fail on 152 deliberately broken versions, old and new. On the 23 other real files, no flag changed.
+- **Not seen by Sift:** a pressure dropout of 5 ms, a force that drifts from 13 to 37 N after a firing, and a pressure labelled MPa that reads 800 at rest.
+- **Next:** design the Segment step.
+
 ### 2026-12-30: channels that freeze together
 
 - **Changed:** `shared.py` groups the stuck stretches that start and end together. The summary lists them first, and each stretch in the JSON file points to its group. `tests/synthetic.py --shared` writes a recording to test this.
@@ -65,6 +74,12 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Files without times, and short lines (2026-12-31)
+
+- **Calculated times:** only when the user gives the rate. Guessing it would make every duration wrong without a warning.
+- **More names than values:** Sift stops. Dropping the last name would work for the rocket files, but in another file the missing one could be in the middle, and every channel after it would get the wrong name.
+- **Dropouts, drifts and wrong units:** left for later. They need new rules, not other limits.
 
 ### Channels that freeze together (2026-12-30)
 

@@ -1,6 +1,7 @@
 """Read a CSV recording: exact times, and cells sorted into readings, missing and errors."""
 
 import csv
+import io
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,7 +24,7 @@ class LoadError(ValueError):
 @dataclass(frozen=True)
 class Recording:
     time_ns: np.ndarray  # int64
-    time_text: pl.Series  # as written in the file, to quote as evidence
+    time_text: pl.Series  # as written in the file, to quote as evidence; no name if calculated
     channels: pl.DataFrame  # every cell as text
 
 
@@ -36,7 +37,10 @@ class Cells:
 
 
 def load_csv(path: Path, settings: Settings = Settings()) -> Recording:
-    table = split_columns(read_text(path, settings.encoding))
+    table = split_columns(read_text(path, settings.encoding), has_times=settings.rate_hz is None)
+    if settings.rate_hz is not None:
+        time_ns = np.round(np.arange(table.height) * (NS_PER_UNIT["s"] / settings.rate_hz)).astype(np.int64)
+        return Recording(time_ns, write_seconds(time_ns), table)
     name = settings.time_column or table.columns[0]
     if name not in table.columns:
         raise LoadError(f"there is no column named {name!r}. The first one is {table.columns[0]!r}")
@@ -56,7 +60,7 @@ def read_text(path: Path, encoding: str) -> str:
         raise LoadError(f"unknown encoding {encoding!r}") from None
 
 
-def split_columns(text: str) -> pl.DataFrame:
+def split_columns(text: str, has_times: bool = True) -> pl.DataFrame:
     """Split the text into named columns, and stop if any line was lost or misread."""
     # Blank lines at the end are harmless. Excel can also leave rows made only of commas.
     # The last line with content keeps its commas: they stand for blank cells.
@@ -67,7 +71,8 @@ def split_columns(text: str) -> pl.DataFrame:
     lines = text.count("\n") + 1
     header = text[: text.find("\n")] if lines > 1 else text
     written = [name.strip() for name in next(csv.reader([header]), [])]
-    if len(written) < 2:
+    # Without times, one channel is enough, but not if the names have another separator.
+    if len(written) < 2 and (has_times or ";" in header or "\t" in header):
         raise LoadError("line 1: found only one column. Sift expects commas between columns")
     if lines == 1:
         raise LoadError("the file has no readings")
@@ -76,19 +81,44 @@ def split_columns(text: str) -> pl.DataFrame:
     if repeated:
         raise LoadError(f"line 1: more than one column is named {repeated[0]!r}")
 
+    # Blank cells can be left out at the end of a line. Polars allows that in every line but the first.
+    first_line = text[len(header) + 1 :].partition("\n")[0]
+    missing = len(names) - max(1, len(next(csv.reader([first_line]), [])))
+    end = len(header) + 1 + len(first_line)
+    padded = f"{text[:end]}{',' * missing}{text[end:]}" if missing > 0 else text
     try:
         table = pl.read_csv(
-            text.encode(), has_header=False, skip_lines=1, schema=dict.fromkeys(names, pl.String)
+            padded.encode(), has_header=False, skip_lines=1, schema=dict.fromkeys(names, pl.String)
         )
     except pl.exceptions.PolarsError:
         raise LoadError(describe_bad_line(text, len(names))) from None
     # A stray quote mark can merge several lines into one cell without any error.
     if table.height != lines - 1:
         raise LoadError(describe_bad_line(text, len(names)))
+    check_width(text, table, written)
 
     # A comma at the end of every line makes an extra column with no name and no content.
     empty = [n for n, name in zip(names, written) if not name and (stripped(table[n]) == "").all()]
     return table.drop(empty)
+
+
+def check_width(text: str, table: pl.DataFrame, written: list[str]) -> None:
+    """Stop if the header has more names than there are values: nobody could tell which name is wrong."""
+    named = max((i for i, name in enumerate(written, 1) if name), default=0)
+    if not named or table.to_series(named - 1).null_count() < table.height:
+        return
+    # The last name has no values. That is fine if at least one line has a blank cell for it.
+    lines = csv.reader(io.StringIO(text))
+    next(lines)
+    widest = 0
+    for line in lines:
+        widest = max(widest, len(line))
+        if widest >= named:
+            return
+    raise LoadError(
+        f"line 1: the header has {named} names, but no line has values for more than {widest} of them. "
+        "Sift cannot tell which name is wrong. Remove it, or add the missing commas"
+    )
 
 
 def describe_bad_line(text: str, width: int) -> str:
@@ -123,8 +153,19 @@ def to_nanoseconds(text: pl.Series, unit: str = "s") -> np.ndarray:
     backwards = np.flatnonzero(np.diff(time_ns) < 0)
     if backwards.size:
         row = int(backwards[0]) + 1
-        raise LoadError(f"line {line_number(row)}: time goes backwards, from {text[row - 1]} to {text[row]}")
+        raise LoadError(
+            f"line {line_number(row)}: time goes backwards, from {text[row - 1]} to {text[row]}, "
+            f"in the column {text.name!r}. If these are not the times, use --time-column, "
+            "or --rate for a file without times"
+        )
     return time_ns
+
+
+def write_seconds(time_ns: np.ndarray) -> pl.Series:
+    """Write calculated times in seconds, such as 12.345, without rounding them."""
+    whole, rest = np.divmod(time_ns, NS_PER_UNIT["s"])
+    decimals = pl.Series(rest).cast(pl.String).str.zfill(9).str.strip_chars_end("0")
+    return (pl.Series(whole).cast(pl.String) + "." + decimals).str.strip_chars_end(".").alias("")
 
 
 def parse_cells(text: pl.Series, settings: Settings = Settings()) -> Cells:

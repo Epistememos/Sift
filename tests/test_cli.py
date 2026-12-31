@@ -230,6 +230,54 @@ def test_time_options() -> None:
     assert saved()["recording"]["duration_s"] == 1
 
 
+def test_rate_option_for_files_without_times(capsys: pytest.CaptureFixture) -> None:
+    write("a,b\n" + "".join(f"{9 - i},{i % 2}\n" for i in range(9)))
+    main(["test.csv", "--rate", "2.5"])
+    recording = saved()["recording"]
+    assert (recording["time_column"], recording["start"], recording["end"]) == (None, "0", "3.2")
+    assert recording["duration_s"] == pytest.approx(3.2)
+    assert saved()["settings"]["rate_hz"] == 2.5
+    assert list(saved()["channels"]) == ["a", "b"]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[1:3] == [
+        "Time: calculated from the row number, at 2.5 rows per second",
+        "      from 0 to 3.2 s, lasts 3.2 s. Gaps in the recording cannot be seen",
+    ]
+
+
+def test_calculated_times_give_the_same_flags_as_written_ones() -> None:
+    values = np.random.default_rng(0).normal(size=3_000)
+    values[500:900] = values[500]
+    rows = [f"{value}\n" for value in values.tolist()]
+    write("a\n" + "".join(rows), "without.csv")
+    write("t,a\n" + "".join(f"{i // 100}.{i % 100:02d},{row}" for i, row in enumerate(rows)), "with.csv")
+    main(["without.csv", "--rate", "100"])
+    main(["with.csv"])
+    calculated, written = (saved(f"{name}.profile.json")["channels"]["a"] for name in ("without", "with"))
+    assert calculated["flags"] == ["suspected_stuck"]
+    for channel in (calculated, written):  # 8.99 and 8.990 are the same time
+        for item in [channel["longest_stretch"], *channel["stuck"]]:
+            item["start"], item["end"] = float(item["start"]), float(item["end"])
+    assert calculated == written
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["--rate", "0"], "needs a number above 0"),
+        (["--rate", "-5"], "needs a number above 0"),
+        (["--rate", "nan"], "needs a number above 0"),
+        (["--rate", "inf"], "needs a number above 0"),
+        (["--rate", "fast"], "needs a number above 0"),
+        (["--rate", "10", "--time-column", "t"], "cannot be used with --time-column or --time-unit"),
+        (["--rate", "10", "--time-unit", "ms"], "cannot be used with --time-column or --time-unit"),
+    ],
+)
+def test_wrong_rates_are_refused(capsys: pytest.CaptureFixture, arguments: list[str], message: str) -> None:
+    write(SMALL)
+    assert message in " ".join(refusal(capsys, "test.csv", *arguments).split())
+
+
 def test_encoding_and_output_options(folder: Path) -> None:
     Path("old.csv").write_bytes("t,Débit\n0,1\n1,2\n".encode("cp1252"))
     (folder / "results").mkdir()
@@ -289,7 +337,7 @@ def test_wrong_limits_are_refused(capsys: pytest.CaptureFixture, text: str, mess
 def test_files_that_cannot_be_read(capsys: pytest.CaptureFixture) -> None:
     assert refusal(capsys, "nowhere.csv") == "sift: nowhere.csv: No such file or directory"
     write("t,a\n0,1\n2,1\n1,1\n")
-    assert refusal(capsys, "test.csv") == "sift: test.csv: line 4: time goes backwards, from 2 to 1"
+    assert "sift: test.csv: line 4: time goes backwards, from 2 to 1, in the column 't'" in refusal(capsys, "test.csv")
     write(SMALL)
     assert "no column named 'time'" in refusal(capsys, "test.csv", "--time-column", "time")
 

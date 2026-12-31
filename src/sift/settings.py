@@ -8,6 +8,7 @@ class Settings:
     # Reading the file
     time_column: str | None = None  # None means the first column
     time_unit: str = "s"  # s, ms, us or ns; not used when times are dates
+    rate_hz: float | None = None  # for files without times: rows per second, to calculate them
     encoding: str = "utf-8-sig"  # UTF-8, with or without the mark Excel puts at the start
 
     # Cells that hold no reading. Upper and lower case are the same, and numbers match by value.

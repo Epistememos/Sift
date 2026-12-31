@@ -49,7 +49,7 @@ def build_report(path: Path, recording: Recording, profile: Profile, settings: S
         "settings": asdict(settings),
         "recording": {
             "rows": times.size,
-            "time_column": time_text.name,
+            "time_column": time_text.name or None,  # None when the times were calculated
             "start": time_text[0],
             "end": time_text[-1],
             "duration_s": float((times[-1] - times[0]) / NS_PER_S),

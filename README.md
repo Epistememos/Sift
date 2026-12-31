@@ -6,11 +6,11 @@ Sift uses statistics only, with no AI or machine learning models. The same data 
 
 ## Status
 
-**First version: it profiles a CSV file, flags dead, stuck and silent channels, and groups the ones that froze together.** It has been tested on simulated recordings and on a few real public ones ([results](progress.md)).
+**First version: it profiles a CSV file, flags dead, stuck and silent channels, and groups the ones that froze together.** It has been tested on simulated recordings and on [real public ones](#real-recordings) ([results](progress.md)).
 
 Sift:
 
-- loads a CSV file with one time column and one column per channel, keeping the exact times
+- loads a CSV file with one time column and one column per channel, keeping the exact times. For a file without times, it can calculate them from the sample rate
 - measures each channel: readings, missing cells, errors, sample rate, minimum, maximum, mean, median, standard deviation and entropy
 - describes how each signal behaves, whatever its unit: distinct values, share of unchanged readings and roughness
 - flags channels that are dead (constant), suspected stuck (frozen for part of the test), silent (no readings for a long time) or stopped after an error
@@ -74,6 +74,7 @@ When several channels freeze together, Sift reports it once, as a shared freeze:
 | `--output results.json` | choose where to save the profile |
 | `--time-column NAME` | when the times are not in the first column |
 | `--time-unit ms` | when the times are not in seconds (`s`, `ms`, `us` or `ns`) |
+| `--rate 1000` | when the file has no times: how many rows per second it has |
 | `--encoding cp1252` | when the file is not UTF-8, such as files from older Windows tools |
 | `--missing-value TEXT` | count this text or number as a missing cell |
 | `--error-value=-9999` | count this text or number as an error |
@@ -102,9 +103,23 @@ The tests use two synthetic recordings of 2 minutes at 100 Hz, each with an answ
 
 The same seed always gives the same recording. Use `uv run python tests/synthetic.py --seed 1` to get a different one.
 
+## Real recordings
+
+Sift was also tested on these public recordings. They are not in this repository.
+
+| Recording | Source | License |
+|---|---|---|
+| Firings of a small rocket engine | [Netzel et al., Mendeley Data](https://data.mendeley.com/datasets/c2w7759sd3/2) | CC BY-NC 4.0: no commercial use |
+| Compressor of a metro train | [MetroPT-3, UCI](https://archive.ics.uci.edu/dataset/791/metropt+3+dataset) | CC BY 4.0 |
+| Spacecraft power test bench | [NASA ADAPT](https://catalog.data.gov/dataset/adapt-dataset) | See the source |
+| Water level at Kotzebue, Alaska | [Alaska Ocean Observing System](https://erddap.aoos.org/erddap/) | See the source |
+| Water level at tide stations | [NOAA CO-OPS](https://api.tidesandcurrents.noaa.gov/) | See the source |
+
 ## Known limits
 
 - Files must have commas between columns, a decimal point, and channel names on the first line. Lines of information or units around the names have to be removed by hand.
+- If the header has more names than there are values, Sift stops, because it cannot tell which name is wrong. The header has to be corrected by hand.
+- With `--rate`, gaps in the recording cannot be seen, and all durations depend on the rate given.
 - Sift cannot tell if the times use another unit than the one given. Check the duration and sample rate at the top of the summary.
 - Memory: 6 to 8 times the file size in our tests, on files of 150 to 200 MB.
 - Whole numbers above about 9 million billion lose their last digits.
@@ -112,6 +127,7 @@ The same seed always gives the same recording. Use `uv run python tests/syntheti
 - "Stuck" describes the signal, not the cause. The value stopped changing: this can come from the sensor, its wiring, its power, or something that really was constant. To find out, compare it with related channels and with other tests.
 - Freezes that both last until the end of the recording end together by definition, so only their starts link them. Unrelated freezes at the same time cannot be told from a shared one.
 - A healthy sensor that stays quiet for a long time before the test can be flagged too.
+- Sift does not look for short dropouts, sudden jumps, slow drifts or wrong units yet.
 - A freeze shorter than 1 second or 20 readings is never flagged, and one in a slow, coarse sensor can be missed.
 - Entropy and roughness ignore a few spikes, but not when more than 1% of readings are spikes on the same side.
 - Python 3.13 only. ruptures, a library planned for a later step, does not support 3.14 yet.

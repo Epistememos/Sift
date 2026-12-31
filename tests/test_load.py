@@ -7,7 +7,7 @@ import polars as pl
 import pytest
 from synthetic import ROWS, TIME_COLUMN, make_dataset, write_csv
 
-from sift.load import LoadError, Recording, load_csv, parse_cells, to_nanoseconds
+from sift.load import LoadError, Recording, load_csv, parse_cells, to_nanoseconds, write_seconds
 from sift.settings import Settings
 
 
@@ -114,6 +114,12 @@ def test_bad_time_names_the_line(times: list[str], message: str) -> None:
         ('t,a\n0,5" x\n1,2\n', "line 2: unmatched quote mark"),
         ('t,a,b\n0,1,1\n1,"2,2\n2,3,3\n', "line 3: unmatched quote mark"),
         ('t,a,b\n0,"1,1\n1,2,2\n2,3",3\n3,4,4\n', "line 2: unmatched quote mark"),
+        ("t,a,b\n0,1\n1,2\n", "line 1: the header has 3 names, but no line has values for more than 2 of them"),
+        ("t,a,b,c\n0,1\n1,2,3\n2\n", "line 1: the header has 4 names, but no line has values for more than 3"),
+        ('t,a,b\n0,"1,5"\n1,2\n', "line 1: the header has 3 names, but no line has values for more than 2"),
+        ("t,a,b\n0,1\n", "line 1: the header has 3 names"),
+        ("t,a,b\n0,1\n1,2,3,4\n", "line 3: 4 values, but the header has 3 columns"),
+        ("t,a\n\n0,1\n", "line 2: the time is missing"),
         ("t,a\ns,bar\n0,1\n", "line 2: the time 's' is not"),
         ("Test,12\nDate,today\nt,a\n0,1\n", "line 2: the time 'Date' is not"),
         ("t,a\n0,1\n\n2,3\n", "line 3: the time is missing"),
@@ -135,7 +141,70 @@ def test_unknown_time_column_or_encoding_stops(tmp_path: Path) -> None:
         load(tmp_path, "t,a\n0,1\n", encoding="klingon")
 
 
+# Files without times
+
+
+@pytest.mark.parametrize(
+    ("rate_hz", "times", "text"),
+    [
+        (1_000, [0, 10**6, 2 * 10**6], ["0", "0.001", "0.002"]),
+        (0.5, [0, 2 * 10**9, 4 * 10**9], ["0", "2", "4"]),
+        (3, [0, 333_333_333, 666_666_667], ["0", "0.333333333", "0.666666667"]),
+    ],
+)
+def test_times_calculated_from_the_rate(tmp_path: Path, rate_hz: float, times: list[int], text: list[str]) -> None:
+    # The first column goes down, so it is not a time.
+    recording = load(tmp_path, "a,b\n9,1\n8,2\n7,3\n", rate_hz=rate_hz)
+    assert recording.time_ns.tolist() == times
+    assert (recording.time_text.to_list(), recording.time_text.name) == (text, "")
+    assert recording.channels.to_dict(as_series=False) == {"a": ["9", "8", "7"], "b": ["1", "2", "3"]}
+
+
+def test_calculated_times_are_written_exactly() -> None:
+    times = np.array([0, 1, 10, 999_999_999, 10**9, 10 * 10**9, 12_345_000_000, 3_600 * 10**9 + 20])
+    text = write_seconds(times)
+    assert text.to_list() == ["0", "0.000000001", "0.00000001", "0.999999999", "1", "10", "12.345", "3600.00000002"]
+    assert to_nanoseconds(text).tolist() == times.tolist()
+
+
+def test_one_channel_without_times(tmp_path: Path) -> None:
+    recording = load(tmp_path, "a\n5\n\n7\n", rate_hz=10)
+    assert recording.channels["a"].to_list() == ["5", None, "7"]
+    for header in ("a;b", "a\tb"):
+        with pytest.raises(LoadError, match="only one column"):
+            load(tmp_path, f"{header}\n1\n", rate_hz=10)
+
+
+def test_the_column_used_as_time_is_named(tmp_path: Path) -> None:
+    with pytest.raises(LoadError) as error:
+        load(tmp_path, "Force (N),b\n9.5,1\n8.5,2\n")
+    assert str(error.value) == (
+        "line 3: time goes backwards, from 9.5 to 8.5, in the column 'Force (N)'. If these are not "
+        "the times, use --time-column, or --rate for a file without times"
+    )
+
+
 # Files that must load
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["0,1", "1,2,3", "2,4"],  # blank cells left out, also in the first line
+        ["0", "1,2,3", "2,4"],
+        ["0,1", "1,2", "2,4,"],  # one line shows that the last cell is blank
+    ],
+)
+def test_blank_cells_can_be_left_out_at_the_end_of_a_line(tmp_path: Path, lines: list[str]) -> None:
+    recording = load(tmp_path, "\n".join(["t,a,b", *lines]) + "\n")
+    expected = [[*(cell or None for cell in line.split(",")), None, None][1:3] for line in lines]
+    assert recording.time_text.to_list() == ["0", "1", "2"]
+    assert [list(row) for row in recording.channels.rows()] == expected
+
+
+def test_comma_only_at_the_end_of_the_header(tmp_path: Path) -> None:
+    recording = load(tmp_path, "t,a,\n0,1\n1,2\n")
+    assert recording.channels.to_dict(as_series=False) == {"a": ["1", "2"]}
 
 
 @pytest.mark.parametrize(
