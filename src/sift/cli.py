@@ -18,6 +18,8 @@ from sift.settings import Settings
 LIMITS = {field.name: field for field in fields(Settings) if field.type in (int, float, tuple[float, float])}
 NOT_CHECKED = {"not_assessable", "not_numeric", "empty"}
 MAX_SHOWN = 3  # stretches or silences per channel in the summary
+MAX_FREEZES = 5  # shared freezes in the summary
+MAX_NAMES = 10  # channels named for each shared freeze
 WIDTH = 100  # of the lists of names
 
 
@@ -82,6 +84,8 @@ def read_limit(text: str) -> tuple[str, object]:
         if len(numbers) != 2 or not 0 <= numbers[0] < numbers[1] <= 100:
             raise argparse.ArgumentTypeError(f"{name} needs two numbers from 0 to 100, such as 1,99")
         return name, tuple(numbers)
+    if name == "together_max_difference" and numbers and numbers[0] >= 0.5:
+        raise argparse.ArgumentTypeError(f"{name} needs a number above 0 and below 0.5")
     if len(numbers) != 1 or not 0 < numbers[0] < math.inf or (kind is int and not isinstance(numbers[0], int)):
         raise argparse.ArgumentTypeError(f"{name} needs a {'whole ' if kind is int else ''}number above 0")
     return name, numbers[0]
@@ -132,16 +136,56 @@ def summarize(report: dict, show_all: bool) -> Iterator[str]:
     for name, channel in channels.items():
         flags = set(channel["flags"])
         if flags - NOT_CHECKED - {"dead"}:
-            problems[name] = channel
+            # A freeze shared with other channels is listed once, as a shared freeze.
+            if list_own_stretches(channel) or channel["silences"]:
+                problems[name] = channel
         elif "dead" in flags:
             constant[name] = channel
         elif flags:
             unchecked[name] = channel
-    yield from list_channels("with a possible problem", problems, report["settings"])
+    freezes = report["shared_freezes"]
+    yield from list_freezes(freezes)
+    title = "with another possible problem" if freezes else "with a possible problem"
+    yield from list_channels(title, problems, report["settings"])
     yield from list_constant(constant)
     yield from list_channels("that could not be checked", unchecked, report["settings"])
     if show_all:
         yield from make_table(channels)
+
+
+def list_freezes(freezes: list[dict]) -> Iterator[str]:
+    """Describe the longest shared freezes. The possible causes stay apart from what was observed."""
+    yield f"\n{len(freezes)} shared freeze{'' if len(freezes) == 1 else 's'}{':' if freezes else ''}"
+    longest = sorted(freezes, key=lambda freeze: -freeze["observation"]["duration_s"])
+    for freeze in longest[:MAX_FREEZES]:
+        seen = freeze["observation"]
+        number, duration = freeze["number"], time_in_words(seen["duration_s"])
+        yield f"  #{number}: {duration}, from {seen['start']} to {seen['end']}"
+        measurements, on_off = seen["measurements"], seen["on_off"]
+        # For a measurement, holding always counts as unusual here. Switches often stay the same for long.
+        named = [*measurements["flagged"], *measurements["also_held"]]
+        for title, group, unusual in (("measurements", measurements, named), ("on/off", on_off, on_off["flagged"])):
+            if line := describe_group(group, unusual):
+                yield from wrap(f"      {title}: {line}", indent=8)
+        *others, last = freeze["possible_causes"]
+        yield from wrap(f"      possible causes: {', '.join(others)} or {last}", indent=8)
+    if len(freezes) > MAX_FREEZES:
+        yield f"  and {len(freezes) - MAX_FREEZES:,} more, listed in the JSON file"
+
+
+def describe_group(group: dict, unusual: list[str]) -> str:
+    """Say how many channels held their value, and name the unusual ones unless every channel held."""
+    held, changed = len(group["flagged"]) + len(group["also_held"]), len(group["changed"])
+    if not held + changed:
+        return ""
+    text = f"{held} of {held + changed} held their value"
+    if unusual and changed:
+        hidden = len(unusual) - MAX_NAMES
+        names = ", ".join(unusual[:MAX_NAMES]) + (f" and {hidden:,} more" if hidden > 0 else "")
+        text += f" ({names})" if len(unusual) == held else f", unusually long for {names}"
+    text += f", {changed} kept changing" if changed else ""
+    unknown = len(group["not_judged"])
+    return text + (f", {unknown} could not be judged" if unknown else "")
 
 
 def list_channels(title: str, channels: dict[str, dict], settings: dict) -> Iterator[str]:
@@ -160,14 +204,22 @@ def list_constant(channels: dict[str, dict]) -> Iterator[str]:
         names.setdefault(channel["longest_stretch"]["value"], []).append(name)
     # The rarest values first, because they are the most likely to be a dead sensor.
     for value, group in sorted(names.items(), key=lambda item: len(item[1])):
-        line = f"  always {value:.10g}: {', '.join(group)}"
-        yield from textwrap.wrap(
-            line, WIDTH, subsequent_indent="    ", break_long_words=False, break_on_hyphens=False
-        )
+        yield from wrap(f"  always {value:.10g}: {', '.join(group)}", indent=4)
+
+
+def wrap(line: str, indent: int) -> list[str]:
+    return textwrap.wrap(
+        line, WIDTH, subsequent_indent=" " * indent, break_long_words=False, break_on_hyphens=False
+    )
 
 
 def count_channels(title: str, channels: dict[str, dict]) -> str:
     return f"\n{len(channels)} channel{'' if len(channels) == 1 else 's'} {title}{':' if channels else ''}"
+
+
+def list_own_stretches(channel: dict) -> list[dict]:
+    """Leave out the shared freezes, unless an error came first: that is specific to the channel."""
+    return [stretch for stretch in channel["stuck"] if stretch["shared_freeze"] is None or stretch["after_error"]]
 
 
 def explain(channel: dict, settings: dict) -> Iterator[str]:
@@ -184,7 +236,7 @@ def explain(channel: dict, settings: dict) -> Iterator[str]:
 
     # With many errors, a link can be a coincidence.
     share = f"errors are {100 * (channel['errors']['share'] or 0):.2g}% of its filled cells"
-    stuck = sorted(channel["stuck"], key=lambda stretch: -stretch["repeats"])
+    stuck = sorted(list_own_stretches(channel), key=lambda stretch: -stretch["repeats"])
     for stretch in stuck[:MAX_SHOWN]:
         yield (
             f"{stretch['level'].replace('_', ' ')} stuck: held {stretch['value']:.10g} "

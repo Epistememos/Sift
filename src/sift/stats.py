@@ -107,6 +107,21 @@ def texture(values: np.ndarray, percentiles: tuple[float, float]) -> Texture:
     return Texture(distinct, unchanged, float(np.diff(scaled).std() / scaled.std()))
 
 
+@np.errstate(over="ignore", invalid="ignore")
+def channel_kind(values: np.ndarray, distinct: int) -> str | None:
+    """Tell what kind of channel this is, from its values only. `distinct` is how many different ones it has."""
+    if distinct < 2:
+        return "constant" if distinct else None
+    if distinct == 2:
+        return "on_off"
+    if distinct == values.size:
+        steps = np.diff(values)
+        # Such as a row number: it goes on whatever happens to the machine.
+        if np.allclose(steps, steps[0], rtol=1e-6, atol=0):
+            return "counter"
+    return "measurement"
+
+
 def usual_range(values: np.ndarray, percentiles: tuple[float, float]) -> tuple[np.float64, np.float64]:
     """Range that holds most readings, so that a few spikes do not decide the result."""
     low, high = np.percentile(values, percentiles)

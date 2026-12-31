@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from synthetic import make_dataset, write_csv
+from synthetic import make_dataset, make_shared_dataset, write_csv
 
 from sift.cli import NOT_CHECKED, main, rate_in_words, time_in_words
 from sift.load import load_csv
@@ -106,6 +106,111 @@ def test_all_shows_every_channel(capsys: pytest.CaptureFixture) -> None:
     assert row == ["a", "4", "0", "1", "1", "-9999", "4", "-2498.2", "1", "5000.5", "0.81128"]
 
 
+# Shared freezes
+
+
+def frozen_channels(count: int, *freezes: tuple[int, int], size: int = 4_000) -> dict[str, np.ndarray]:
+    """Noisy channels that all hold their value from the first row to the last row of each freeze."""
+    channels = {f"P{i:02d}": np.random.default_rng(i).normal(size=size) for i in range(count)}
+    for values in channels.values():
+        for first, last in freezes:
+            values[first : last + 1] = values[first]
+    return channels
+
+
+def write_channels(channels: dict[str, np.ndarray]) -> None:
+    """Write readings at 100 Hz. A channel can also hold text."""
+    size = len(next(iter(channels.values())))
+    lines = [",".join(["t", *channels])]
+    lines += [",".join([f"{i / 100}", *(str(values[i]) for values in channels.values())]) for i in range(size)]
+    write("\n".join(lines))
+
+
+def test_summary_of_shared_freezes(capsys: pytest.CaptureFixture) -> None:
+    write_csv(Path("shared.csv"), make=make_shared_dataset)
+    main(["shared.csv"])
+    printed = capsys.readouterr().out
+    freezes, problems = printed.split("3 shared freezes:\n")[1].split("2 channels with another possible problem:")
+    assert freezes.split("\n\n")[0].splitlines() == [
+        "  #3: 10 s, from 103.000927 to 113.029738",
+        "      measurements: 0 of 9 held their value, 9 kept changing",
+        "      on/off: 2 of 3 held their value (XV-1, XV-2), 1 kept changing",
+        "      possible causes: the machine stayed in the same state or a shared module, cable or power",
+        "        supply failed",
+        "  #1: 9.64 s, from 20.349622 to 29.989738",
+        "      measurements: 9 of 9 held their value",
+        "      on/off: 0 of 3 held their value, 3 kept changing",
+        "      possible causes: the recording stopped updating, gaps were filled with the last value or the",
+        "        machine was off",
+        "  #2: 9.59 s, from 50.200966 to 59.789518",
+        "      measurements: 3 of 9 held their value (PT-1, PT-2, PT-3), 6 kept changing",
+        "      on/off: 0 of 3 held their value, 3 kept changing",
+        "      possible causes: a shared module, cable or power supply failed, a part of the machine was off",
+        "        or a coincidence",
+    ]
+    # What is already told by the shared freezes is not repeated.
+    assert [line.split()[0] for line in problems.split("\n\n")[0].splitlines()[1:]] == ["PT-4", "PT-5"]
+    assert problems.count("held") == 2
+
+
+def test_only_the_longest_freezes_are_shown(capsys: pytest.CaptureFixture) -> None:
+    write_channels(frozen_channels(2, *((500 * i, 500 * i + 150 + 10 * i) for i in range(7))))
+    main(["test.csv"])
+    printed = capsys.readouterr().out
+    assert "7 shared freezes:" in printed
+    assert [line[3] for line in printed.splitlines() if line.startswith("  #")] == ["7", "6", "5", "4", "3"]
+    assert "  and 2 more, listed in the JSON file" in printed
+    assert "0 channels with another possible problem\n" in printed
+
+
+def test_names_in_a_large_freeze_are_cut(capsys: pytest.CaptureFixture) -> None:
+    channels = frozen_channels(14, (1_000, 1_999))
+    channels |= {"other": np.random.default_rng(99).normal(size=4_000)}
+    channels |= {"slow": np.repeat(np.random.default_rng(98).normal(size=20), 200)}
+    channels["slow"][1_000:2_000] = channels["slow"][1_000]
+    write_channels(channels)
+    main(["test.csv"])
+    printed = " ".join(capsys.readouterr().out.split())
+    assert "1 shared freeze: #1: 9.99 s, from 10.0 to 19.99" in printed
+    assert "measurements: 14 of 15 held their value (P00, P01," in printed
+    assert "P08, P09 and 4 more), 1 kept changing, 1 could not be judged possible causes" in printed
+
+
+def test_channel_that_held_without_being_flagged_is_named(capsys: pytest.CaptureFixture) -> None:
+    channels = frozen_channels(2, (1_000, 1_999))
+    channels |= {"moves": np.random.default_rng(99).normal(size=4_000)}
+    # It changes every 20 rows, and also holds for 400 rows later on.
+    channels |= {"coarse": np.repeat(np.random.default_rng(98).normal(size=200), 20)}
+    for first, last in ((1_000, 1_999), (3_000, 3_399)):
+        channels["coarse"][first : last + 1] = channels["coarse"][first]
+    write_channels(channels)
+    main(["test.csv"])
+    assert saved()["channels"]["coarse"]["flags"] == []
+    assert "3 of 4 held their value (P00, P01, coarse), 1 kept changing" in capsys.readouterr().out
+
+
+def test_switches_that_hold_as_usual_are_not_named(capsys: pytest.CaptureFixture) -> None:
+    row = np.arange(4_000)
+    channels = frozen_channels(2, (1_000, 1_999))
+    channels |= {"often": row // 5 % 2, "rarely": row // 2_500, "moves": row // 5 % 2}
+    channels["often"] = np.where((row >= 1_000) & (row <= 1_999), 0, channels["often"])
+    write_channels(channels)
+    main(["test.csv"])
+    printed = capsys.readouterr().out
+    assert "on/off: 2 of 3 held their value, unusually long for often, 1 kept changing" in printed
+
+
+def test_a_shared_freeze_after_an_error_is_still_explained(capsys: pytest.CaptureFixture) -> None:
+    channels = frozen_channels(3, (1_000, 1_999))
+    channels["P01"] = channels["P01"].astype(object)
+    channels["P01"][999] = "ERR"
+    write_channels(channels)
+    main(["test.csv"])
+    problems = capsys.readouterr().out.split("1 channel with another possible problem:")[1]
+    assert problems.splitlines()[1].startswith("  P01  strongly suspected stuck")
+    assert "after an error" in problems
+
+
 # Options
 
 
@@ -165,6 +270,8 @@ def test_setting_a_default_value_changes_nothing(same: str) -> None:
         ("stuck_score=nan", "needs a number above 0"),
         ("stuck_score=inf", "needs a number above 0"),
         ("stuck_score=1,5", "needs a number above 0"),
+        ("together_max_difference=0.5", "needs a number above 0 and below 0.5"),
+        ("together_max_difference=0", "needs a number above 0"),
         ("entropy_bins=2.5", "needs a whole number above 0"),
         ("usual_percentiles=1", "needs two numbers from 0 to 100"),
         ("usual_percentiles=99,1", "needs two numbers from 0 to 100"),
@@ -207,6 +314,7 @@ def test_summary_without_problems(capsys: pytest.CaptureFixture) -> None:
     main(["test.csv"])
     printed = capsys.readouterr().out
     assert "when (dates), from 2026-12-29T10:00:00 to 2026-12-29T10:00:29" in printed
+    assert "0 shared freezes\n" in printed
     assert "0 channels with a possible problem\n" in printed
     assert "0 channels that never changed\n" in printed
     assert "0 channels that could not be checked\n" in printed

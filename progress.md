@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2026-12-30: channels that freeze together
+
+- **Changed:** `shared.py` groups the stuck stretches that start and end together. The summary lists them first, and each stretch in the JSON file points to its group. `tests/synthetic.py --shared` writes a recording to test this.
+- **Why:** 63 of the 71 stuck stretches of the compressor came from 9 moments. They now read as 9 shared freezes, 1 event of on/off channels, and 5 single flags.
+- **Tests:** 283 pass (49 new), and they fail on 125 deliberately broken versions, old and new. On the 23 real files, no flag changed.
+- **Speed:** no difference on the compressor (6.4 s). The worst case tried, 3,000 channels all frozen 9 times, goes from 15 s to 20 s.
+- **Corrected:** the compressor freezes do not prove a fault of the recorder (see the decisions).
+- **Next:** test on rocket engine data.
+
 ### 2026-12-29: the `sift` command (step 7 of 7)
 
 - **Changed:** `cli.py` adds the `sift` command, its options and the summary. The README now explains how to use it.
@@ -57,6 +66,15 @@ Most recent first.
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
 
+### Channels that freeze together (2026-12-30)
+
+- **Observation and causes are kept apart.** The possible causes are a fixed list, and Sift never picks one. In the compressor data, the 8 on/off channels kept dropping to 0 together during the freezes, and never did elsewhere. This makes "the machine was off" less likely, but proves nothing about the recorder.
+- **Together:** starts and ends each differ by at most 10% of the shorter freeze. On the 23 real files, any limit from 5% to 30% gives the same groups. Rows are counted instead of time, because a gap in the recording can turn 5 rows into 37 minutes.
+- **One reference per group:** the stretch with the most matches. Going from neighbour to neighbour could chain freezes that have little in common.
+- **On/off channels** (two values) are counted apart from the measurements. Constant channels and row counters are left out.
+- **Channels that held without being flagged** count if they held for at least 20 times their usual stretch. A channel that changed always counts.
+- **The 8 other flags of the compressor:** 5 are false alarms (motor current while the motor is off). 3 are on/off channels that show a real fault of the machine, the air leak of June. None is a sensor fault.
+
 ### Tests on real recordings (2026-12-29)
 
 The recordings are public but not in this repository.
@@ -64,11 +82,11 @@ The recordings are public but not in this repository.
 - **NASA ADAPT** (spacecraft power test bench, 16 runs, faults logged by NASA): 9 of 16 stuck sensors found, each from the exact line. One real miss: the light sensor of run 451, which had already been flat just before. The other 6 look normal when seen alone, or have too few value changes.
 - **False alarms:** 16 among the 657 healthy channels that could be judged, one per run: circuits waiting to start, or almost switched off. 8 more alarms are real freezes caused by another fault.
 - **Kotzebue, Alaska** (water level): found a freeze of 178 days, which holds 4,206 of the 4,210 readings marked "fail".
-- **MetroPT-3** (train compressor, 208 MB): 7 s. All 7 measurements froze together 9 times, which points to the recorder.
+- **MetroPT-3** (train compressor, 208 MB): 7 s. All 7 measurements froze together 9 times.
 - **NOAA** (tide stations): a station without data for 28 days had no flag. This led to the silent rule.
 - **Kept:** the stuck rule. Catching run 451 would add 6 alarms, and ignoring channels with few values would hide a real compressor failure.
 - **Silent:** no reading for at least 1 second and 100 of the channel's usual steps, counted in rows, so that a pause of the whole recording is not blamed on one channel.
-- **Ideas for later:** group channels that freeze together, flag sudden jumps, compare a sensor with its earlier tests.
+- **Ideas for later:** flag sudden jumps, compare a sensor with its earlier tests.
 
 ### Options of the command (2026-12-29)
 

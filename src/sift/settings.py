@@ -29,6 +29,10 @@ class Settings:
     stuck_alone_score: float = 20
     stuck_alone_lead: float = 4
 
+    # Channels that freeze together: how much their starts and ends may differ, as a share of the
+    # shorter freeze. It must stay below 0.5.
+    together_max_difference: float = 0.1
+
     # Errors. Steps are the channel's typical time between readings.
     error_link_steps: float = 2  # how close an error must be to a freeze or a silence
 

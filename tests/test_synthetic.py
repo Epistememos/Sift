@@ -14,6 +14,7 @@ from synthetic import (
     ROWS,
     TIME_COLUMN,
     make_dataset,
+    make_shared_dataset,
     write_csv,
 )
 
@@ -91,3 +92,16 @@ def test_unjudgeable_channels() -> None:
     assert np.count_nonzero(np.diff(numbers("XV-301"))) == 6
     assert np.count_nonzero(np.diff(numbers("XV-302"))) == 1
     assert set(DATA["ST-501"]) == {"OPEN", "CLOSED"}
+
+
+def test_shared_freezes_are_where_the_answer_key_says() -> None:
+    data, truth = make_shared_dataset()
+    for expected in truth:
+        first, last = expected.rows
+        for name in expected.flagged | expected.also_held:
+            assert data[name][first : last + 1].n_unique() == 1, name
+        # One row more on either side, and at least one of them moves.
+        for rows in ((first - 1, last), (first, last + 1)):
+            assert any(data[name][rows[0] : rows[1] + 1].n_unique() > 1 for name in expected.flagged)
+    assert data["PT-4"][8_000:9_000].n_unique() == data["PT-5"][8_500:9_500].n_unique() == 1
+    assert data["PT-4"][9_000:9_500].n_unique() > 100 < data["PT-5"][8_000:8_500].n_unique()

@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from synthetic import GAP_US, ROWS, make_dataset, write_csv
+from synthetic import GAP_US, ROWS, make_dataset, make_shared_dataset, write_csv
 
 from sift.load import load_csv
 from sift.profile import profile_recording
-from sift.report import build_report, write_report
+from sift.report import ALL_HELD, ONLY_ON_OFF, SOME_HELD, build_report, write_report
 from sift.settings import Settings
 
 pytestmark = pytest.mark.filterwarnings("error")
@@ -121,14 +121,82 @@ def test_what_cannot_be_calculated_is_null(report: dict) -> None:
     assert (valve["longest_stretch"]["score"], valve["longest_stretch"]["level"]) == (None, None)
 
 
+# Shared freezes
+
+
+@pytest.fixture(scope="module")
+def shared_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    path = tmp_path_factory.mktemp("report") / "shared.csv"
+    write_csv(path, make=make_shared_dataset)
+    return path
+
+
+def test_shared_freezes_can_be_found_in_the_csv_file(shared_path: Path) -> None:
+    freezes = report_of(shared_path)["shared_freezes"]
+    lines = [line.split(",") for line in shared_path.read_text(encoding="utf-8").split("\n")]
+    assert [freeze["number"] for freeze in freezes] == [1, 2, 3]
+    for freeze, expected in zip(freezes, make_shared_dataset()[1]):
+        seen = freeze["observation"]
+        assert (seen["first_line"], seen["last_line"]) == (expected.rows[0] + 2, expected.rows[1] + 2)
+        rows = lines[seen["first_line"] - 1 : seen["last_line"]]
+        assert (rows[0][0], rows[-1][0]) == (seen["start"], seen["end"])
+        for group in (seen["measurements"], seen["on_off"]):
+            for name in [*group["flagged"], *group["also_held"]]:
+                assert len({row[lines[0].index(name)] for row in rows}) == 1
+            for name in group["changed"]:
+                assert len({row[lines[0].index(name)] for row in rows}) > 1
+    assert freezes[0]["observation"]["measurements"]["share_held"] == 1
+    assert freezes[1]["observation"]["measurements"]["share_held"] == pytest.approx(1 / 3)
+
+
+def test_possible_causes_are_kept_apart_from_the_observation(shared_path: Path) -> None:
+    freezes = report_of(shared_path)["shared_freezes"]
+    assert all(set(freeze) == {"number", "observation", "possible_causes"} for freeze in freezes)
+    assert set(freezes[0]["observation"]) == {
+        *("start", "end", "first_line", "last_line", "duration_s"),
+        *("start_spread_rows", "end_spread_rows", "measurements", "on_off"),
+    }
+    assert [freeze["possible_causes"] for freeze in freezes] == [list(ALL_HELD), list(SOME_HELD), list(ONLY_ON_OFF)]
+
+
+def test_channels_keep_their_flags_and_point_to_the_shared_freeze(shared_path: Path) -> None:
+    report = report_of(shared_path)
+    numbers = {name: [s["shared_freeze"] for s in c["stuck"]] for name, c in report["channels"].items()}
+    assert {name: found for name, found in numbers.items() if found} == {
+        **{f"PT-{i}": [1, 2] for i in (1, 2, 3)},
+        "PT-4": [1, None],
+        "PT-5": [1, None],
+        **{f"PT-{i}": [1] for i in (6, 7, 8)},
+        "XV-1": [3],
+        "XV-2": [3],
+    }
+    apart = report_of(shared_path, together_max_difference=0.0001)
+    assert apart["shared_freezes"] == []
+    for name, channel in report["channels"].items():
+        assert channel["flags"] == apart["channels"][name]["flags"]
+        assert len(channel["stuck"]) == len(apart["channels"][name]["stuck"])
+
+
+def test_kind_is_saved(report: dict) -> None:
+    kinds = {name: channel["kind"] for name, channel in report["channels"].items()}
+    assert kinds.pop("XV-301") == kinds.pop("XV-302") == "on_off"
+    assert (kinds.pop("PT-103"), kinds.pop("ST-501")) == ("constant", None)
+    assert set(kinds.values()) == {"measurement"}
+    assert report["shared_freezes"] == []
+
+
 # Same data and settings, same file
 
 
-def test_same_file_every_time_and_with_any_number_of_channels_at_once(csv_path: Path) -> None:
-    first = run(csv_path)
-    assert run(csv_path) == first
-    assert run(csv_path, channels_at_once=1) == first
-    assert run(csv_path, channels_at_once=8) == first
+@pytest.mark.parametrize("name", ["csv_path", "shared_path"])
+def test_same_file_every_time_and_with_any_number_of_channels_at_once(
+    name: str, request: pytest.FixtureRequest
+) -> None:
+    path = request.getfixturevalue(name)
+    first = run(path)
+    assert run(path) == first
+    assert run(path, channels_at_once=1) == first
+    assert run(path, channels_at_once=8) == first
     assert b"\r" not in first  # Windows would otherwise write other line endings
 
 

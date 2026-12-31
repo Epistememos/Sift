@@ -15,12 +15,34 @@ from sift.faults import Silence, Stretch
 from sift.load import Recording, line_number
 from sift.profile import ChannelProfile, Profile
 from sift.settings import Settings
+from sift.shared import Group, SharedFreeze
 from sift.stats import NS_PER_S
+
+
+# What can make channels freeze together. Sift lists these without picking one: that takes a person.
+ALL_HELD = (
+    "the recording stopped updating",
+    "gaps were filled with the last value",
+    "the machine was off",
+)
+SOME_HELD = (
+    "a shared module, cable or power supply failed",
+    "a part of the machine was off",
+    "a coincidence",
+)
+ONLY_ON_OFF = ("the machine stayed in the same state", "a shared module, cable or power supply failed")
 
 
 def build_report(path: Path, recording: Recording, profile: Profile, settings: Settings) -> dict:
     """Gather everything. `path` is the file that the recording was loaded from."""
     times, time_text = recording.time_ns, recording.time_text
+    freezes = profile.shared_freezes
+    # A channel's stretches are told apart by their first row.
+    numbers = {
+        (name, stretch.first_row): number
+        for number, freeze in enumerate(freezes, 1)
+        for name, stretch in freeze.stretches.items()
+    }
     return {
         "sift_version": version("sift"),
         "input": {"name": path.name, "sha256": fingerprint(path)},
@@ -33,19 +55,41 @@ def build_report(path: Path, recording: Recording, profile: Profile, settings: S
             "duration_s": float((times[-1] - times[0]) / NS_PER_S),
             "timing": asdict(profile.timing),
         },
+        "shared_freezes": [
+            {"number": number, **describe_freeze(freeze, time_text)} for number, freeze in enumerate(freezes, 1)
+        ],
         "channels": {
-            channel.name: describe_channel(channel, time_text, settings.max_markers)
+            channel.name: describe_channel(channel, numbers, time_text, settings.max_markers)
             for channel in profile.channels
         },
     }
 
 
-def describe_channel(channel: ChannelProfile, time_text: pl.Series, max_markers: int) -> dict:
+def describe_freeze(freeze: SharedFreeze, time_text: pl.Series) -> dict:
+    """Keep what was observed apart from what could explain it."""
+    observation = locate(freeze, time_text)
+    del observation["stretches"]  # already with their channel
+    observation["measurements"] = describe_group(freeze.measurements)
+    observation["on_off"] = describe_group(freeze.on_off)
+    share = freeze.measurements.share_held
+    causes = ALL_HELD if share == 1 else SOME_HELD if share else ONLY_ON_OFF
+    return {"observation": observation, "possible_causes": causes}
+
+
+def describe_group(group: Group) -> dict:
+    return {"share_held": group.share_held, **asdict(group)}
+
+
+def describe_channel(
+    channel: ChannelProfile, numbers: dict[tuple[str, int], int], time_text: pl.Series, max_markers: int
+) -> dict:
+    """`numbers` gives the shared freeze of a stretch, from the channel's name and the first row."""
     faults = channel.faults
     error_count = sum(channel.errors.values())
     # Missing cells are left out: a slow sensor in a fast file is mostly blank.
     filled = channel.readings + error_count
     return {
+        "kind": channel.kind,
         "flags": faults.flags,
         "readings": channel.readings,
         "missing": describe_markers(channel.missing, max_markers),
@@ -58,7 +102,10 @@ def describe_channel(channel: ChannelProfile, time_text: pl.Series, max_markers:
         "entropy": asdict(channel.entropy),
         "texture": asdict(channel.texture),
         "longest_stretch": locate(faults.longest, time_text) if faults.longest else None,
-        "stuck": [locate(stretch, time_text) for stretch in faults.stuck],
+        "stuck": [
+            {**locate(stretch, time_text), "shared_freeze": numbers.get((channel.name, stretch.first_row))}
+            for stretch in faults.stuck
+        ],
         "silences": [locate(silence, time_text) for silence in faults.silences],
     }
 
@@ -69,7 +116,7 @@ def describe_markers(counts: dict[str, int], max_markers: int) -> dict:
     return {"count": sum(counts.values()), "markers": listed, "other_markers": len(counts) - len(listed)}
 
 
-def locate(evidence: Stretch | Silence, time_text: pl.Series) -> dict:
+def locate(evidence: Stretch | Silence | SharedFreeze, time_text: pl.Series) -> dict:
     """Replace row numbers by what a person can look up: times as written, and lines in the file."""
     fields = asdict(evidence)
     first, last = fields.pop("first_row"), fields.pop("last_row")

@@ -1,11 +1,12 @@
-"""Synthetic test recording with known faults, and the answer key for each channel.
+"""Synthetic test recordings with known faults, and their answer keys.
 
 Run `uv run python tests/synthetic.py` to write the file and look at it.
 """
 
 import argparse
 import zlib
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -53,12 +54,16 @@ def to_cells(values: np.ndarray) -> np.ndarray:
     return np.char.mod("%.2f", values).astype(object)
 
 
+def make_stream(seed: int, name: str) -> np.random.Generator:
+    # Seeded by name, so adding a channel does not change the others.
+    return np.random.default_rng([seed, zlib.crc32(name.encode())])
+
+
 def make_dataset(seed: int = 0) -> tuple[pl.DataFrame, dict[str, Truth]]:
     """Return the recording as text cells, and the answer key by channel name."""
 
     def stream(name: str) -> np.random.Generator:
-        # Seeded by name, so adding a channel does not change the others.
-        return np.random.default_rng([seed, zlib.crc32(name.encode())])
+        return make_stream(seed, name)
 
     def noisy(name: str, level: float) -> np.ndarray:
         return level + stream(name).normal(0, 0.5, ROWS)
@@ -136,15 +141,65 @@ def make_dataset(seed: int = 0) -> tuple[pl.DataFrame, dict[str, Truth]]:
     return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth
 
 
-def write_csv(path: Path, seed: int = 0) -> None:
+@dataclass(frozen=True)
+class SharedTruth:
+    """What Sift should report for a shared freeze, and the rows where all its channels are frozen."""
+
+    rows: tuple[int, int]
+    flagged: set[str]
+    also_held: set[str] = field(default_factory=set)
+    share_held: float = 0  # among the measurements
+
+
+def make_shared_dataset(seed: int = 0) -> tuple[pl.DataFrame, list[SharedTruth]]:
+    """Return a recording where channels freeze together, and the answer key in time order."""
+    row = np.arange(ROWS)
+    pressures = [f"PT-{i}" for i in range(1, 9)]
+    values = {name: 200 + make_stream(seed, name).normal(0, 0.5, ROWS) for name in pressures}
+    # A coarse sensor: it changes every 20 rows, so it is never flagged for a freeze of 1,000 rows.
+    values["TT-1"] = 20.0 + make_stream(seed, "TT-1").permutation(ROWS)[row // 20 * 20] / 100
+    switches = {name: (row // period % 2).astype(float) for name, period in (("XV-1", 4), ("XV-2", 5), ("XV-3", 6))}
+
+    # Everything that is measured freezes, not exactly at the same row. The switches go on.
+    for i, name in enumerate(pressures):
+        values[name] = freeze(values[name], 2_000 + 5 * i, 2_999 + 5 * i)
+    values["TT-1"] = freeze(values["TT-1"], 1_980, 3_059)
+    # Three channels freeze, such as those of one module.
+    for i, name in enumerate(pressures[:3]):
+        values[name] = freeze(values[name], 5_000 + 10 * i, 5_999 - 10 * i)
+    # Two freezes that overlap by half, with nothing in common.
+    values["PT-4"] = freeze(values["PT-4"], 8_000, 8_999)
+    values["PT-5"] = freeze(values["PT-5"], 8_500, 9_499)
+    # Two switches stay the same for much longer than usual, then change a few rows later.
+    for name in ("XV-1", "XV-2"):
+        switches[name] = freeze(switches[name], 10_000, 10_999)
+    # Keeps the long hold of TT-1 from standing out alone.
+    values["TT-1"] = freeze(values["TT-1"], 11_000, 11_999)
+
+    cells = {
+        TIME_COLUMN: make_time(make_stream(seed, TIME_COLUMN)),
+        "row": row.astype(str).astype(object),
+        **{name: to_cells(channel) for name, channel in (values | switches).items()},
+        "PT-9": to_cells(np.full(ROWS, 101.33)),
+    }
+    truth = [
+        SharedTruth((2_035, 2_999), set(pressures), {"TT-1"}, share_held=1),
+        SharedTruth((5_020, 5_979), set(pressures[:3]), share_held=3 / 9),
+        SharedTruth((10_000, 11_003), {"XV-1", "XV-2"}),
+    ]
+    return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth
+
+
+def write_csv(path: Path, seed: int = 0, make: Callable = make_dataset) -> None:
     # Fixed line ending, so the file is identical on every operating system.
-    make_dataset(seed)[0].write_csv(path, line_terminator="\n")
+    make(seed)[0].write_csv(path, line_terminator="\n")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Write the synthetic recording to a CSV file.")
     parser.add_argument("path", nargs="?", type=Path, default=Path("synthetic.csv"))
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--shared", action="store_true", help="write the recording where channels freeze together")
     args = parser.parse_args()
-    write_csv(args.path, args.seed)
+    write_csv(args.path, args.seed, make_shared_dataset if args.shared else make_dataset)
     print(f"Wrote {args.path}")
