@@ -4,6 +4,16 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: levels of each channel (Segment, step 2 of 7)
+
+- **Changed:** `levels.py` finds the separate values a channel stays at, and the level of every row. When there are none, it says why. The `sift` command does not use it yet.
+- **Why:** phases will start where the levels of several channels change together.
+- **Tests:** 378 pass (47 new), and the new ones fail on 29 deliberately broken versions. Every channel matches the answer key.
+- **On real data, with a rough version of step 3:** each of the 4 rocket firings has one start and one end, 81 of NASA's 95 commands are found, and 26 of 107 phase starts are near no command or fault. The compressor's motor has its 3 levels.
+- **Speed:** about 0.2 s per channel for 1.5 million rows.
+- **Known limit:** at most 5 equally spaced levels. With 6, each gap is under 20% of the range and no level is found.
+- **Next:** step 3, grouping the changes into phases.
+
 ### 2027-01-01: answer keys for the phases (Segment, step 1 of 7)
 
 - **Changed:** `tests/synthetic.py --phases` writes a recording with 11 known phases and a full freeze. It also has traps: a glitch, a partial freeze, a pause, one signal in two units, and 21 slow or noisy channels. `tests/nasa.py` reads the commands and faults logged by NASA. Sift itself has not changed.
@@ -100,8 +110,9 @@ Figures come from one-off tests on synthetic signals, not included in this repos
 - **Freezes:** cut out if every measurement froze, and at least 2 did. If only some froze, they have no say meanwhile. An event of on/off channels only is kept, because it can be a real fault of the machine.
 - **Pauses:** a pause of at least 1 second and 100 usual steps ends a phase.
 - **Which channels count:** only those with clear levels, far apart compared with their noise. The others are cut into the same phases, and the report says why they had no say. If no channel qualifies, Sift says it cannot split the recording.
-- **Still to test:** how much time a channel may spend crossing a gap. Of 10%, 25% and 40% of the time spent on its less used side, only 25% gave all 4 firings. The settings were chosen on the same data, so new data may do worse.
-- **Known limits:** 15 of NASA's 95 commands are missed, some of them about 1 second apart.
+- **How much a channel may cross a gap:** 25% of the readings on its less used side. Anything from 15 to 30% gives all 4 firings. 10% misses one, and 35% cuts one in two.
+- **Noise:** a gap must be 20 times the usual step, measured only on readings that differ. Counting the others made channels that flicker in their last digit look precise.
+- **Known limits:** 14 of NASA's 95 commands are missed, some of them about 1 second apart. The settings were chosen on the same data, so new data may do worse.
 - **Names:** a number for each phase and a letter for each pattern of levels, with the pattern written next to it. Sift never guesses a meaning such as "firing". Numbers alone would hide that the 21,491 phases found on the compressor follow only 14 patterns. Letters follow the order of appearance, so they cannot be compared between files.
 
 ### Files without times, and short lines (2026-12-31)
