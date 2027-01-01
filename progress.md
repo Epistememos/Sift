@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: freezes and pauses (Segment, step 4 of 7)
+
+- **Changed:** `breaks.py` finds the pauses, and the rows where every measurement is frozen. `phases.py` cuts there, and each phase says why it starts: a change, a freeze, the end of a freeze, or a pause. The `sift` command does not use it yet.
+- **Why:** a freeze looked like many small phases, and a phase could run across a pause of hours.
+- **Tests:** 454 pass (30 new), and the phase tests fail on 72 deliberately broken versions. On 6 seeds, the phases are exactly those of the answer key.
+- **On real data:** the 9 compressor freezes are cut out whole, where one of them alone gave 53 phases before. All 205 pauses are respected. The June air leak stays in. The rocket firings do not change.
+- **NASA:** still 80 of 95 commands, but 111 starts instead of 107, and 29 near no command or fault instead of 26. In run 441, 5 sensors are frozen, so 2 of the 20 others are enough instead of 3. Three of the 4 new starts are tiny changes, of 1 to 5 steps of the last digit.
+- **Next:** step 5, exact edges. Such tiny changes need a rule before step 7.
+
 ### 2027-01-01: phases (Segment, step 3 of 7)
 
 - **Changed:** `phases.py` groups the level changes that are close in time, and starts a phase where enough channels agree. A signal recorded in two units counts once. Changes that start nothing are listed. The `sift` command does not use it yet.
@@ -119,7 +128,8 @@ Figures come from one-off tests on synthetic signals, not included in this repos
 - **Same signal:** one channel is the other times a number plus another, with no more difference than rounding explains. Two sensors that only follow each other, such as thrust and pressure, both count. So do on/off channels that always switch together, because their values cannot tell two valves from one recorded twice.
 - **Shortest phase:** 0.1 s and 3 rows. A phase with too few rows for a calculation is marked as too short to study.
 - **Freezes:** cut out if every measurement froze, and at least 2 did. If only some froze, they have no say meanwhile. An event of on/off channels only is kept, because it can be a real fault of the machine.
-- **Pauses:** a pause of at least 1 second and 100 usual steps ends a phase.
+- **Edge of a freeze:** the rows where all its channels are frozen. A channel that recovers later has no say until then, and its jump is not a change.
+- **Pauses:** a pause of at least 1 second and 100 usual steps ends a phase. What changed during it has no known time, so it is not listed as a change. A pause inside a full freeze does not split it.
 - **Which channels count:** only those with clear levels, far apart compared with their noise. The others are cut into the same phases, and the report says why they had no say. If no channel qualifies, Sift says it cannot split the recording.
 - **How much a channel may cross a gap:** 25% of the readings on its less used side. Anything from 15 to 30% gives all 4 firings. 10% misses one, and 35% cuts one in two.
 - **Noise:** a gap must be 20 times the usual step, measured only on readings that differ. Counting the others made channels that flicker in their last digit look precise.

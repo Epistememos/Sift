@@ -1,12 +1,15 @@
 """Split a recording into phases, which start where the levels of several channels change together."""
 
+from bisect import bisect_right
 from dataclasses import dataclass
 
 import numpy as np
 
+from sift.breaks import find_frozen_rows, find_pauses, hide_frozen
 from sift.levels import UNKNOWN
+from sift.shared import SharedFreeze
+from sift.stats import NS_PER_S
 
-NS_PER_S = 1_000_000_000
 MIN_DISTINCT = 10  # with fewer values, such as on/off, two different signals can match exactly
 MAX_MISMATCH = 1.2  # compared with what rounding explains
 SAMPLE = 1_000  # readings compared first, to rule out most pairs quickly
@@ -19,6 +22,9 @@ class PhaseLimits:
     together_rows: int = 5
     min_share: float = 0.1  # of the channels with a say, how many must change together
     min_channels: int = 2
+    min_frozen: int = 2  # measurements, before a freeze is cut out
+    pause_seconds: float = 1  # a pause must last this long, and this many usual steps
+    pause_steps: float = 100
 
 
 @dataclass(frozen=True)
@@ -33,13 +39,18 @@ class Switch:
 class Phase:
     first_row: int
     last_row: int
-    started_by: tuple[Switch, ...] = ()  # empty for the first phase
+    reason: str  # why it starts here: recording_start, change, freeze, freeze_end or pause
+    started_by: tuple[Switch, ...] = ()  # only for a change
+
+    @property
+    def is_frozen(self) -> bool:
+        return self.reason == "freeze"
 
 
 @dataclass(frozen=True)
 class Split:
     phases: tuple[Phase, ...]
-    needed: int  # channels that had to change together
+    needed: int  # channels that had to change together, when none is frozen
     same_signal: dict[str, str]  # channel without a say of its own, and the one it repeats
     unused: tuple[Switch, ...]  # changes that started nothing
 
@@ -49,22 +60,39 @@ def split_phases(
     levels: dict[str, np.ndarray],
     time_ns: np.ndarray,
     min_rows: int,
+    freezes: tuple[SharedFreeze, ...] = (),
     limits: PhaseLimits = PhaseLimits(),
 ) -> Split:
     """Split a recording. `levels` has the level at each row of the channels with a say."""
     same_signal = find_same_signals({name: values[name] for name in levels})
+    frozen = find_frozen_rows(freezes, time_ns.size, limits.min_frozen)
+    breaks = find_breaks(time_ns, frozen, limits)
     voters = {name: level for name, level in levels.items() if name not in same_signal}
-    needed = count_needed(len(voters), limits)
-    switches = list_switches(voters)
-    groups = group_switches(switches, time_ns, needed, limits)
+    voters = hide_frozen(voters, values, freezes, frozen)
+
+    # What changed during a pause has no known time, so it is left out.
+    switches = [switch for switch in list_switches(voters) if switch.row not in breaks]
+    groups = group_switches(switches, voters, time_ns, np.array([*breaks, time_ns.size]), limits)
     # A phase starts at the second change, in case the first is a lone one that came just before.
-    starts = keep_apart({group[:2][-1].row: group for group in groups}, time_ns.size, min_rows)
-    edges = [0, *starts, time_ns.size]
+    starts = keep_apart({group[:2][-1].row: group for group in groups}, [*breaks, time_ns.size], min_rows)
+    edges = sorted(breaks.keys() | starts.keys())
     phases = tuple(
-        Phase(first, after - 1, starts.get(first, ())) for first, after in zip(edges, edges[1:]) if first < after
+        Phase(first, after - 1, breaks.get(first, "change"), starts.get(first, ()))
+        for first, after in zip(edges, [*edges[1:], time_ns.size])
     )
     used = {switch for group in starts.values() for switch in group}
-    return Split(phases, needed, same_signal, tuple(switch for switch in switches if switch not in used))
+    unused = tuple(switch for switch in switches if switch not in used)
+    return Split(phases, count_needed(len(voters), limits), same_signal, unused)
+
+
+def find_breaks(time_ns: np.ndarray, frozen: np.ndarray, limits: PhaseLimits) -> dict[int, str]:
+    """Return the rows where a phase starts whatever the channels do, in order, and why."""
+    if not time_ns.size:
+        return {}
+    pauses = find_pauses(time_ns, limits.pause_seconds, limits.pause_steps).tolist()
+    breaks = {0: "recording_start"} | {row: "pause" for row in pauses if not frozen[row]}
+    flips = np.flatnonzero(np.diff(frozen, prepend=False)).tolist()
+    return dict(sorted((breaks | {row: "freeze" if frozen[row] else "freeze_end" for row in flips}).items()))
 
 
 def count_needed(channels: int, limits: PhaseLimits) -> int:
@@ -74,30 +102,33 @@ def count_needed(channels: int, limits: PhaseLimits) -> int:
 
 
 def list_switches(levels: dict[str, np.ndarray]) -> list[Switch]:
-    """Return every change of level, in time order. The first reading of a channel is not a change."""
+    """Return every change of level, in time order. Becoming known or unknown is not a change."""
     switches = []
     for name, level in levels.items():
-        rows = np.flatnonzero((level[1:] != level[:-1]) & (level[:-1] != UNKNOWN)) + 1
+        rows = np.flatnonzero((level[1:] != level[:-1]) & (level[1:] != UNKNOWN) & (level[:-1] != UNKNOWN)) + 1
         switches += [Switch(row, name) for row in rows.tolist()]
     return sorted(switches, key=lambda switch: switch.row)
 
 
 def group_switches(
-    switches: list[Switch], time_ns: np.ndarray, needed: int, limits: PhaseLimits
+    switches: list[Switch], levels: dict[str, np.ndarray], time_ns: np.ndarray, breaks: np.ndarray, limits: PhaseLimits
 ) -> list[tuple[Switch, ...]]:
     """Return the groups of changes that are close in time and have enough channels, each counted once."""
     rows = np.array([switch.row for switch in switches], dtype=np.int64)
     window_ns = round(limits.together_seconds * NS_PER_S)
     last_rows = np.maximum(
         np.searchsorted(time_ns, time_ns[rows] + window_ns, side="right") - 1, rows + limits.together_rows
-    ).tolist()
+    )
+    # Changes on both sides of a break are never together.
+    last_rows = np.minimum(last_rows, breaks[np.searchsorted(breaks, rows, side="right")] - 1).tolist()
+    with_a_say = sum(((level[rows] != UNKNOWN).astype(int) for level in levels.values()), np.zeros(rows.size, int))
     groups, first = [], 0
     while first < len(switches):
         seen, after = set(), first
         while after < len(switches) and switches[after].row <= last_rows[first] and switches[after].channel not in seen:
             seen.add(switches[after].channel)
             after += 1
-        if len(seen) >= needed:
+        if len(seen) >= count_needed(int(with_a_say[first]), limits):
             groups.append(tuple(switches[first:after]))
             first = after
         else:
@@ -107,12 +138,14 @@ def group_switches(
 
 
 def keep_apart(
-    groups: dict[int, tuple[Switch, ...]], row_count: int, min_rows: int
+    groups: dict[int, tuple[Switch, ...]], breaks: list[int], min_rows: int
 ) -> dict[int, tuple[Switch, ...]]:
     """Return the groups that leave enough rows before and after them, by the row where they start a phase."""
     kept, previous = {}, 0
     for row, group in groups.items():
-        if row - previous >= min_rows and row_count - row >= min_rows:
+        after = bisect_right(breaks, row)
+        previous = max(previous, breaks[after - 1])
+        if row - previous >= min_rows and breaks[after] - row >= min_rows:
             kept[row] = group
             previous = row
     return kept

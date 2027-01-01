@@ -1,12 +1,16 @@
 """Check the phases against cases worked out by hand, and on the recording with known phases."""
 
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 import pytest
-from synthetic import MAX_LAG, make_phased_dataset
+from synthetic import GAP_ROW, MAX_LAG, make_phased_dataset, write_csv
 
 from sift.levels import UNKNOWN, find_levels, shortest_rows
+from sift.load import load_csv
 from sift.phases import PhaseLimits, Split, Switch, count_needed, find_same_signals, split_phases
+from sift.profile import profile_recording
 
 # Any warning from NumPy means a case was not handled.
 pytestmark = pytest.mark.filterwarnings("error")
@@ -20,7 +24,7 @@ def split(changes: dict[str, list[int]], step_ms: int = 10, min_rows: int = 10, 
     row = np.arange(ROWS)
     levels = {name: np.searchsorted(rows, row, side="right") % 2 for name, rows in changes.items()}
     values = {name: level.astype(float) for name, level in levels.items()}
-    return split_phases(values, levels, row * step_ms * MS, min_rows, PhaseLimits(**limits))
+    return split_phases(values, levels, row * step_ms * MS, min_rows, limits=PhaseLimits(**limits))
 
 
 def starts(found: Split) -> list[int]:
@@ -195,25 +199,26 @@ def test_flat_where_both_have_readings() -> None:
 
 
 @pytest.mark.parametrize("seed", range(3))
-def test_phased_recording_matches_its_answer_key(seed: int) -> None:
-    data, truth = make_phased_dataset(seed)
-    values = {name: data[name].cast(pl.Float64).to_numpy() for name in data.columns[1:]}
-    time_ns = (data["time_s"].cast(pl.Float64).to_numpy() * 10**9).round().astype(np.int64)
+def test_phased_recording_matches_its_answer_key(seed: int, tmp_path: Path) -> None:
+    write_csv(tmp_path / "phases.csv", seed, make_phased_dataset)
+    recording = load_csv(tmp_path / "phases.csv")
+    time_ns, truth = recording.time_ns, make_phased_dataset(seed)[1]
+    values = {channel.name: channel.cast(pl.Float64).to_numpy() for channel in recording.channels}
     min_rows = shortest_rows(time_ns)
     by_row = {name: find_levels(x, min_rows).by_row for name, x in values.items()}
     levels = {name: level for name, level in by_row.items() if level is not None}
-    found = split_phases(values, levels, time_ns, min_rows)
+    found = split_phases(values, levels, time_ns, min_rows, profile_recording(recording).shared_freezes)
 
     cm, inches = truth.same_signal
     assert found.same_signal == {inches: cm}
-    # Freezes and pauses come in the next step, so the changes inside the full freeze still count here.
-    frozen = next(period.rows for period in truth.periods if period.letter is None)
-    outside = [row for row in starts(found) if not frozen[0] <= row <= frozen[1]]
-    pairs = zip(truth.periods, truth.periods[1:])
-    expected = [b.rows[0] for a, b in pairs if a.letter and b.letter and a.letter != b.letter]
-    assert len(outside) == len(expected)
-    assert all(0 <= row - known <= MAX_LAG for row, known in zip(outside, expected))
-    alone = [(row, name) for name, rows in truth.alone.items() for row in rows if name != inches]
+    assert [phase.is_frozen for phase in found.phases] == [period.letter is None for period in truth.periods]
+    reasons = {0: "recording_start", 8_000: "freeze", 8_600: "freeze_end", GAP_ROW: "pause"}
+    for phase, period in zip(found.phases, truth.periods):
+        first = period.rows[0]
+        assert phase.reason == reasons.get(first, "change")
+        assert 0 <= phase.first_row - first <= (0 if first in reasons else MAX_LAG)
+    # PT-1 misses a change while it is frozen. Its jump afterwards is not one.
+    alone = [(row, name) for name, rows in truth.alone.items() for row in rows if name not in (inches, "PT-1")]
     assert len(found.unused) == len(alone)
     for change, (row, name) in zip(found.unused, sorted(alone)):
         assert change.channel == name and abs(change.row - row) <= 1
