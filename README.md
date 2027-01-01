@@ -99,7 +99,7 @@ Add `--shared` to the first command to get a recording where channels freeze tog
 uv run pytest
 ```
 
-The tests use two synthetic recordings of 2 minutes at 100 Hz, each with an answer key saying what Sift should report. One has 15 channels, some healthy and some with planted faults. In the other, channels freeze together. They also check broken files, the exact limits of each rule, and the `sift` command itself.
+The tests use synthetic recordings of 2 minutes at 100 Hz, each with an answer key saying what Sift should report. One has 15 channels, some healthy and some with planted faults. In the second, channels freeze together. The third has known phases, for a feature that does not exist yet. They also check broken files, the exact limits of each rule, and the `sift` command itself.
 
 The same seed always gives the same recording. Use `uv run python tests/synthetic.py --seed 1` to get a different one.
 

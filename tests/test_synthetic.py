@@ -10,10 +10,12 @@ from synthetic import (
     GAP_ROW,
     GAP_US,
     JITTER_US,
+    MAX_LAG,
     RATE_HZ,
     ROWS,
     TIME_COLUMN,
     make_dataset,
+    make_phased_dataset,
     make_shared_dataset,
     write_csv,
 )
@@ -105,3 +107,112 @@ def test_shared_freezes_are_where_the_answer_key_says() -> None:
             assert any(data[name][rows[0] : rows[1] + 1].n_unique() > 1 for name in expected.flagged)
     assert data["PT-4"][8_000:9_000].n_unique() == data["PT-5"][8_500:9_500].n_unique() == 1
     assert data["PT-4"][9_000:9_500].n_unique() > 100 < data["PT-5"][8_000:8_500].n_unique()
+
+
+PHASED, PHASES = make_phased_dataset()
+
+
+def phased(name: str) -> np.ndarray:
+    return PHASED[name].cast(pl.Float64).to_numpy()
+
+
+def test_periods_cover_the_recording_in_order() -> None:
+    rows = [period.rows for period in PHASES.periods]
+    assert rows[0][0] == 0 and rows[-1][1] == ROWS - 1
+    assert all(before[1] + 1 == after[0] for before, after in zip(rows, rows[1:]))
+    assert GAP_ROW in [first for first, _ in rows]
+    assert min(last - first + 1 for first, last in rows) == 30
+
+
+def test_only_a_freeze_or_a_pause_separates_equal_patterns() -> None:
+    letters = [period.letter for period in PHASES.periods]
+    same = [after.rows[0] for before, after in zip(PHASES.periods, PHASES.periods[1:]) if before.letter == after.letter]
+    assert same == [GAP_ROW]
+    assert letters == ["A", "B", "C", "D", "A", "B", "A", None, "A", "A", "E", "A"]
+
+
+def test_every_channel_of_the_phased_recording_has_an_answer() -> None:
+    known = PHASES.levels.keys() | PHASES.no_say | set(PHASES.same_signal) | PHASES.alone.keys()
+    assert set(PHASED.columns[1:]) == known
+    assert not PHASES.levels.keys() & PHASES.no_say
+
+
+def test_same_letter_means_same_levels() -> None:
+    patterns = {x: tuple(levels[x] for levels in PHASES.levels.values()) for x in "ABCDE"}
+    assert len(set(patterns.values())) == 5
+
+
+@pytest.mark.parametrize("name", PHASES.levels)
+def test_levels_are_clear_and_in_order(name: str) -> None:
+    values, seen = phased(name), {}
+    skip = np.zeros(ROWS, bool)
+    for channel, (first, last) in (PHASES.glitch, *((c, PHASES.partly_frozen[1]) for c in PHASES.partly_frozen[0])):
+        if channel == name:
+            skip[first : last + 1] = True
+    for period in PHASES.periods:
+        if period.letter:
+            rows = np.arange(period.rows[0] + MAX_LAG, period.rows[1] + 1)
+            seen.setdefault(PHASES.levels[name][period.letter], []).append(values[rows[~skip[rows]]])
+    ranges = [(min(v.min() for v in seen[level]), max(v.max() for v in seen[level])) for level in sorted(seen)]
+    assert sorted(seen) == list(range(len(ranges))) and len(ranges) > 1
+    assert all(high < low - 0.5 for (_, high), (low, _) in zip(ranges, ranges[1:]))
+
+
+def test_every_new_pattern_shows_in_two_channels_that_work() -> None:
+    frozen, (first, last) = PHASES.partly_frozen
+    for before, after in zip(PHASES.periods, PHASES.periods[1:]):
+        if before.letter and after.letter and before.letter != after.letter:
+            row = after.rows[0]
+            moved = [n for n, x in PHASES.levels.items() if x[before.letter] != x[after.letter]]
+            working = [n for n in moved if not (n in frozen and first <= row <= last)]
+            jumps = [n for n in working if abs(phased(n)[row + MAX_LAG] - phased(n)[row - 1]) > 0.5]
+            assert len(jumps) == len(working) >= 2, row
+
+
+def test_thrust_falls_all_through_the_firing() -> None:
+    first, last = next(period.rows for period in PHASES.periods if period.letter == "E")
+    tenths = phased("FT-1")[first + MAX_LAG : last + 1][: 990 // 10 * 10].reshape(10, -1).mean(axis=1)
+    assert np.all(np.diff(tenths) < -20) and tenths[-1] > 500
+
+
+def test_only_switches_move_in_the_full_freeze() -> None:
+    first, last = next(period.rows for period in PHASES.periods if period.letter is None)
+    moving = {name for name in PHASED.columns[1:] if PHASED[name][first : last + 1].n_unique() > 1}
+    assert moving == {"XV-2", "XV-3"}
+    # A few rows of margin, because noise can repeat a value by chance.
+    assert all(PHASED[n][first - 10 : last + 11].n_unique() > 1 for n in PHASES.no_say)
+
+
+def test_partly_frozen_channels_miss_a_change() -> None:
+    names, (first, last) = PHASES.partly_frozen
+    assert any(first < period.rows[0] <= last for period in PHASES.periods)
+    for name in names:
+        assert PHASED[name][first : last + 1].n_unique() == 1
+    assert PHASED["IT-1"][first : last + 1].n_unique() > 10
+
+
+def test_lone_changes_and_glitch_are_where_expected() -> None:
+    for name, rows in PHASES.alone.items():
+        for row in rows:
+            jumps = np.flatnonzero(np.abs(np.diff(phased(name)[row - 20 : row + 20])) > 1)
+            assert jumps.tolist() == [19], name
+    name, (first, last) = PHASES.glitch
+    assert np.flatnonzero(phased(name)[:2_000] > 10).tolist() == list(range(first, last + 1))
+
+
+def test_two_columns_hold_the_same_signal() -> None:
+    cm, inches = map(phased, PHASES.same_signal)
+    assert np.abs(cm - 2.54 * inches).max() < 0.02
+
+
+def test_channels_without_a_say_have_no_levels() -> None:
+    for name in PHASES.no_say:
+        values = np.sort(phased(name))
+        assert np.diff(values).max() < 0.1, name
+    assert np.ptp(phased("TE-1")) > 50
+
+
+def test_phased_recording_depends_only_on_the_seed(tmp_path: Path) -> None:
+    for name, seed in (("a", 0), ("b", 0), ("c", 1)):
+        write_csv(tmp_path / name, seed, make_phased_dataset)
+    assert (tmp_path / "a").read_bytes() == (tmp_path / "b").read_bytes() != (tmp_path / "c").read_bytes()

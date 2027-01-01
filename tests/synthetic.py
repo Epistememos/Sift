@@ -190,6 +190,118 @@ def make_shared_dataset(seed: int = 0) -> tuple[pl.DataFrame, list[SharedTruth]]
     return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth
 
 
+@dataclass(frozen=True)
+class Period:
+    """A stretch of the recording. Periods with the same letter have the same pattern."""
+
+    rows: tuple[int, int]
+    letter: str | None  # None: every measurement is frozen
+
+
+@dataclass(frozen=True)
+class PhasedTruth:
+    """How Sift should split the recording, and what it should leave alone."""
+
+    periods: tuple[Period, ...]
+    levels: dict[str, dict[str, int]]  # by channel, then letter: 0 is the lowest level
+    no_say: set[str]  # too slow or too noisy to have levels
+    same_signal: tuple[str, str]
+    alone: dict[str, tuple[int, ...]]  # rows where nothing else changes
+    glitch: tuple[str, tuple[int, int]]
+    partly_frozen: tuple[set[str], tuple[int, int]]
+
+
+PERIODS = (
+    Period((0, 1_999), "A"),
+    Period((2_000, 3_499), "B"),
+    Period((3_500, 4_999), "C"),
+    Period((5_000, 5_999), "D"),
+    Period((6_000, 6_999), "A"),
+    Period((7_000, 7_029), "B"),  # 0.3 s
+    Period((7_030, 7_999), "A"),
+    Period((8_000, 8_599), None),
+    Period((8_600, GAP_ROW - 1), "A"),
+    Period((GAP_ROW, 9_499), "A"),  # the recording pauses just before
+    Period((9_500, 10_499), "E"),  # a firing: its thrust falls all the way
+    Period((10_500, ROWS - 1), "A"),
+)
+# Value in each pattern. The currents climb like a staircase.
+STEADY = {
+    "IT-1": dict(A=0, B=1, C=4, D=8, E=0),
+    "IT-2": dict(A=0, B=0, C=2, D=3, E=0),
+    "PT-1": dict(A=0, B=5, C=5, D=9, E=0),
+    "PT-2": dict(A=2, B=6, C=6, D=6, E=2),
+    "XV-1": dict(A=0, B=1, C=1, D=1, E=0),
+    "XV-2": dict(A=1, B=0, C=0, D=0, E=1),
+    "XV-3": dict(A=1, B=1, C=1, D=1, E=0),
+}
+FALLING = {"FT-1": (1_000, 600), "PC-1": (60, 40)}  # first and last value in the firing, 0 elsewhere
+NOISY = [f"NT-{i}" for i in range(1, 21)]
+MAX_LAG = 8  # rows between the start of a period and the last channel to follow
+
+
+def make_phased_dataset(seed: int = 0) -> tuple[pl.DataFrame, PhasedTruth]:
+    """Return a recording with known phases, and the answer key."""
+    row = np.arange(ROWS)
+    # A frozen period keeps the pattern from before it.
+    letters = [period.letter or "A" for period in PERIODS]
+    starts = np.array([period.rows[0] for period in PERIODS])
+
+    def lagged(name: str) -> np.ndarray:
+        """Return the period each row belongs to, as this channel sees it."""
+        lag = make_stream(seed, name + " lag").integers(0, MAX_LAG, endpoint=True)
+        return np.searchsorted(starts, np.maximum(row - lag, 0), side="right") - 1
+
+    def noise(name: str, size: float = 0.02) -> np.ndarray:
+        return make_stream(seed, name).normal(0, size, ROWS)
+
+    values = {name: np.array([steady[x] for x in letters], float)[lagged(name)] for name, steady in STEADY.items()}
+    firing_first, firing_last = next(period.rows for period in PERIODS if period.letter == "E")
+    for name, ends in FALLING.items():
+        fires = np.array(letters)[lagged(name)] == "E"
+        values[name] = np.where(fires, np.interp(row, (firing_first, firing_last), ends), 0)
+
+    # Changes in one signal only, which start nothing.
+    values["VT-9"] = np.where((row >= 6_300) & (row < 6_700), 7.0, 5.0)
+    values["LT-1 (cm)"] = np.where((row >= 1_200) & (row < 1_500), 20.0, 10.0)
+    values["PT-1"][1_000:1_005] = 20
+
+    # Goes up and down without staying anywhere.
+    values["TE-1"] = np.interp(row % 5_000, (0, 2_500, 5_000), (20, 80, 20))
+    values |= dict.fromkeys(NOISY, np.full(ROWS, 100.0))
+
+    switches = {name for name in values if name.startswith("XV")}
+    for name in values.keys() - switches:
+        values[name] = values[name] + noise(name, 1 if name == "FT-1" else 0.02)
+
+    partly_frozen = {"PT-1", "PT-2"}, (4_500, 5_299)
+    for name in partly_frozen[0]:
+        values[name] = freeze(values[name], *partly_frozen[1])
+    frozen_first, frozen_last = next(period.rows for period in PERIODS if period.letter is None)
+    for name in values.keys() - switches:
+        values[name] = freeze(values[name], frozen_first, frozen_last)
+    # The switches drop out together while everything else is frozen.
+    for name in ("XV-2", "XV-3"):
+        for first in (8_100, 8_300):
+            values[name][first : first + 100] = 0
+    values["LT-1 (in)"] = values["LT-1 (cm)"] / 2.54
+
+    levels = {name: {x: sorted(set(steady.values())).index(v) for x, v in steady.items()} for name, steady in STEADY.items()}
+    levels |= {name: {x: int(x == "E") for x in "ABCDE"} for name in FALLING}
+    truth = PhasedTruth(
+        periods=PERIODS,
+        levels=levels,
+        no_say={"TE-1", *NOISY},
+        same_signal=("LT-1 (cm)", "LT-1 (in)"),
+        # PT-1 missed the change at row 5,000 and jumps when it comes back.
+        alone={"VT-9": (6_300, 6_700), "LT-1 (cm)": (1_200, 1_500), "LT-1 (in)": (1_200, 1_500), "PT-1": (5_300,)},
+        glitch=("PT-1", (1_000, 1_004)),
+        partly_frozen=partly_frozen,
+    )
+    cells = {TIME_COLUMN: make_time(make_stream(seed, TIME_COLUMN))} | {k: to_cells(v) for k, v in values.items()}
+    return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth
+
+
 def write_csv(path: Path, seed: int = 0, make: Callable = make_dataset) -> None:
     # Fixed line ending, so the file is identical on every operating system.
     make(seed)[0].write_csv(path, line_terminator="\n")
@@ -199,7 +311,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Write the synthetic recording to a CSV file.")
     parser.add_argument("path", nargs="?", type=Path, default=Path("synthetic.csv"))
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--shared", action="store_true", help="write the recording where channels freeze together")
+    kind = parser.add_mutually_exclusive_group()
+    kind.add_argument("--shared", action="store_true", help="write the recording where channels freeze together")
+    kind.add_argument("--phases", action="store_true", help="write the recording with known phases")
     args = parser.parse_args()
-    write_csv(args.path, args.seed, make_shared_dataset if args.shared else make_dataset)
+    make = make_shared_dataset if args.shared else make_phased_dataset if args.phases else make_dataset
+    write_csv(args.path, args.seed, make)
     print(f"Wrote {args.path}")
