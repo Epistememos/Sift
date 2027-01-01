@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: phases (Segment, step 3 of 7)
+
+- **Changed:** `phases.py` groups the level changes that are close in time, and starts a phase where enough channels agree. A signal recorded in two units counts once. Changes that start nothing are listed. The `sift` command does not use it yet.
+- **Why:** this is the split itself. The next steps protect it from freezes and pauses, and make its edges exact.
+- **Tests:** 424 pass (46 new), and the new ones fail on 40 deliberately broken versions. On 6 seeds, every phase of the answer key is found, and the only extra ones are inside the full freeze (step 4).
+- **On real data:** each of the 4 rocket firings has one start and one end. On NASA, 80 of 95 commands are found. 26 of 107 starts are near no command or fault, but 14 of them are an inverter that switches on a few seconds after its relay. 3 are last-digit changes, and 9 are mostly slow temperatures and currents.
+- **Speed:** under 1 s for the 21,798 phases of the compressor. Looking for repeated signals takes 9 s with 500 channels that all have a say, and grows with the square of their number.
+- **Next:** step 4, freezes and pauses.
+
 ### 2027-01-01: levels of each channel (Segment, step 2 of 7)
 
 - **Changed:** `levels.py` finds the separate values a channel stays at, and the level of every row. When there are none, it says why. The `sift` command does not use it yet.
@@ -106,13 +115,15 @@ Figures come from one-off tests on synthetic signals, not included in this repos
 - **Why not only high and low (changed 2027-01-01):** on the NASA runs, 100 of 193 phase starts were near no command or fault, against 23 of 99 with several levels. A current that climbs like a staircase also showed only one of its steps.
 - **How many must agree:** 10% of the channels with a say, and at least 2. With about 20 channels, two often change together by chance.
 - **Close enough to be together:** 0.5 s or 5 rows, whichever is longer. Each channel counts once per change, or a short phase would lose its end.
+- **Where a phase starts (until step 5 makes it exact):** at the second change of the group, so a lone one just before does not move it.
+- **Same signal:** one channel is the other times a number plus another, with no more difference than rounding explains. Two sensors that only follow each other, such as thrust and pressure, both count. So do on/off channels that always switch together, because their values cannot tell two valves from one recorded twice.
 - **Shortest phase:** 0.1 s and 3 rows. A phase with too few rows for a calculation is marked as too short to study.
 - **Freezes:** cut out if every measurement froze, and at least 2 did. If only some froze, they have no say meanwhile. An event of on/off channels only is kept, because it can be a real fault of the machine.
 - **Pauses:** a pause of at least 1 second and 100 usual steps ends a phase.
 - **Which channels count:** only those with clear levels, far apart compared with their noise. The others are cut into the same phases, and the report says why they had no say. If no channel qualifies, Sift says it cannot split the recording.
 - **How much a channel may cross a gap:** 25% of the readings on its less used side. Anything from 15 to 30% gives all 4 firings. 10% misses one, and 35% cuts one in two.
 - **Noise:** a gap must be 20 times the usual step, measured only on readings that differ. Counting the others made channels that flicker in their last digit look precise.
-- **Known limits:** 14 of NASA's 95 commands are missed, some of them about 1 second apart. The settings were chosen on the same data, so new data may do worse.
+- **Known limits:** 15 of NASA's 95 commands are missed, some of them about 1 second apart. The settings were chosen on the same data, so new data may do worse.
 - **Names:** a number for each phase and a letter for each pattern of levels, with the pattern written next to it. Sift never guesses a meaning such as "firing". Numbers alone would hide that the 21,491 phases found on the compressor follow only 14 patterns. Letters follow the order of appearance, so they cannot be compared between files.
 
 ### Files without times, and short lines (2026-12-31)
