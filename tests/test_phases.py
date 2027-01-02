@@ -35,7 +35,7 @@ def test_channels_that_change_together_start_a_phase() -> None:
     found = split({"a": [300, 700], "b": [302, 701], "c": []})
     assert [(phase.first_row, phase.last_row) for phase in found.phases] == [(0, 301), (302, 700), (701, 999)]
     assert found.phases[0].started_by == ()
-    assert found.phases[1].started_by == (Switch(300, "a"), Switch(302, "b"))
+    assert found.phases[1].started_by == (Switch(300, "a", began=300), Switch(302, "b", began=302))
     assert found.unused == ()
 
 
@@ -68,6 +68,11 @@ def test_lone_change_just_before_does_not_hide_a_phase() -> None:
 
 def test_lone_change_in_the_same_group_does_not_move_the_start() -> None:
     assert starts(split({"lone": [270], "a": [300], "b": [301]})) == [300]
+
+
+def test_only_the_second_change_needs_enough_rows_around_it() -> None:
+    assert starts(split({"a": [5], "b": [12], "c": []})) == [12]
+    assert starts(split({"a": [970], "b": [985], "c": [995]})) == [985]
 
 
 @pytest.mark.parametrize("channels, needed", [(0, 2), (2, 2), (20, 2), (21, 3), (30, 3), (70, 7), (71, 8)])
@@ -127,10 +132,11 @@ def signal(seed: int = 0, noise: float = 0.05) -> np.ndarray:
         lambda x: (x / 2.54).round(2),
         lambda x: (x * 1.8 + 32).round(2),
         lambda x: (-1_000 * x).round(),
+        lambda x: (-x / 2.54).round(2),
         lambda x: x.round(1),
         lambda x: x * 6.894757,
     ],
-    ids="inches fahrenheit reversed coarser exact".split(),
+    ids="inches fahrenheit reversed reversed_inches coarser exact".split(),
 )
 def test_same_signal_in_another_unit(copy) -> None:
     original = signal().round(2)
@@ -154,6 +160,20 @@ def test_sensors_that_follow_each_other_are_not_the_same(digits: int) -> None:
     assert find_same_signals({"a": signal(0).round(digits), "b": signal(1).round(digits)}) == {}
 
 
+def test_noise_of_one_digit_is_enough_to_tell_two_sensors_apart() -> None:
+    steps = np.arange(5_000) // 250
+    a, b = ((steps + np.random.default_rng(seed).normal(0, 0.3, 5_000)).round() for seed in (0, 1))
+    assert np.abs(a - b).max() <= 2
+    assert find_same_signals({"a": a, "b": b}) == {}
+
+
+def test_sensors_often_one_digit_apart_are_not_the_same() -> None:
+    # As on both sides of a closed breaker. No single row shows it, but the average does.
+    a = np.arange(5_000) // 250
+    b = a + np.random.default_rng(0).choice([-1, 0, 1], a.size, p=[0.3, 0.4, 0.3])
+    assert find_same_signals({"a": a.astype(float), "b": b.astype(float)}) == {}
+
+
 def test_thrust_and_pressure_are_not_the_same() -> None:
     data, _ = make_phased_dataset()
     both = {name: data[name].cast(pl.Float64).to_numpy() for name in ("FT-1", "PC-1")}
@@ -170,6 +190,15 @@ def test_difference_in_a_few_rows_is_enough() -> None:
     a = signal().round(2)
     b = a.copy()
     b[1_003:1_008] += 5  # between the readings compared first
+    assert find_same_signals({"a": a, "b": b}) == {}
+
+
+def test_short_difference_between_steady_channels_is_enough() -> None:
+    # Two valve positions, equal except in 20 of 50,000 rows.
+    a = np.interp(np.arange(50_000), (0, 20_000, 20_100, 50_000), (0, 0, 100, 100)).round()
+    b = a.copy()
+    b[30_000:30_020] = 90
+    assert find_same_signals({"a": a, "b": a * 2}) == {"b": "a"}
     assert find_same_signals({"a": a, "b": b}) == {}
 
 

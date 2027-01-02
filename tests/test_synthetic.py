@@ -128,7 +128,7 @@ def test_only_a_freeze_or_a_pause_separates_equal_patterns() -> None:
     letters = [period.letter for period in PHASES.periods]
     same = [after.rows[0] for before, after in zip(PHASES.periods, PHASES.periods[1:]) if before.letter == after.letter]
     assert same == [GAP_ROW]
-    assert letters == ["A", "B", "C", "D", "A", "B", "A", None, "A", "A", "E", "A"]
+    assert letters == ["A", "B", "C", "D", "A", "B", "A", None, "A", "A", "E", "A", "F", "A"]
 
 
 def test_every_channel_of_the_phased_recording_has_an_answer() -> None:
@@ -138,8 +138,8 @@ def test_every_channel_of_the_phased_recording_has_an_answer() -> None:
 
 
 def test_same_letter_means_same_levels() -> None:
-    patterns = {x: tuple(levels[x] for levels in PHASES.levels.values()) for x in "ABCDE"}
-    assert len(set(patterns.values())) == 5
+    patterns = {x: tuple(levels[x] for levels in PHASES.levels.values()) for x in "ABCDEF"}
+    assert len(set(patterns.values())) == 6
 
 
 @pytest.mark.parametrize("name", PHASES.levels)
@@ -151,8 +151,9 @@ def test_levels_are_clear_and_in_order(name: str) -> None:
             skip[first : last + 1] = True
     for period in PHASES.periods:
         if period.letter:
-            rows = np.arange(period.rows[0] + MAX_LAG, period.rows[1] + 1)
-            seen.setdefault(PHASES.levels[name][period.letter], []).append(values[rows[~skip[rows]]])
+            rows = np.arange(period.rows[0] + MAX_LAG + PHASES.ramps.get(name, 0), period.rows[1] + 1)
+            if rows.size:
+                seen.setdefault(PHASES.levels[name][period.letter], []).append(values[rows[~skip[rows]]])
     ranges = [(min(v.min() for v in seen[level]), max(v.max() for v in seen[level])) for level in sorted(seen)]
     assert sorted(seen) == list(range(len(ranges))) and len(ranges) > 1
     assert all(high < low - 0.5 for (_, high), (low, _) in zip(ranges, ranges[1:]))
@@ -165,7 +166,8 @@ def test_every_new_pattern_shows_in_two_channels_that_work() -> None:
             row = after.rows[0]
             moved = [n for n, x in PHASES.levels.items() if x[before.letter] != x[after.letter]]
             working = [n for n in moved if not (n in frozen and first <= row <= last)]
-            jumps = [n for n in working if abs(phased(n)[row + MAX_LAG] - phased(n)[row - 1]) > 0.5]
+            settled = {n: row + MAX_LAG + PHASES.ramps.get(n, 0) for n in working}
+            jumps = [n for n in working if abs(phased(n)[settled[n]] - phased(n)[row - 1]) > 0.5]
             assert len(jumps) == len(working) >= 2, row
 
 
@@ -173,6 +175,15 @@ def test_thrust_falls_all_through_the_firing() -> None:
     first, last = next(period.rows for period in PHASES.periods if period.letter == "E")
     tenths = phased("FT-1")[first + MAX_LAG : last + 1][: 990 // 10 * 10].reshape(10, -1).mean(axis=1)
     assert np.all(np.diff(tenths) < -20) and tenths[-1] > 500
+
+
+def test_ramps_climb_in_even_steps() -> None:
+    first, last = next(period.rows for period in PHASES.periods if period.letter == "F")
+    for name, rows in PHASES.ramps.items():
+        for start, sign in ((first, 1), (last + 1, -1)):
+            values = phased(name)[start - 1 : start + MAX_LAG + rows]
+            moving = values[MAX_LAG:-MAX_LAG]
+            assert np.all(np.diff(moving) * sign > 0) and abs(values[-1] - values[0]) > 9, name
 
 
 def test_only_switches_move_in_the_full_freeze() -> None:

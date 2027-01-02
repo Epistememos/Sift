@@ -209,6 +209,7 @@ class PhasedTruth:
     alone: dict[str, tuple[int, ...]]  # rows where nothing else changes
     glitch: tuple[str, tuple[int, int]]
     partly_frozen: tuple[set[str], tuple[int, int]]
+    ramps: dict[str, int]  # rows that a slow channel needs to reach its new level
 
 
 PERIODS = (
@@ -223,9 +224,11 @@ PERIODS = (
     Period((8_600, GAP_ROW - 1), "A"),
     Period((GAP_ROW, 9_499), "A"),  # the recording pauses just before
     Period((9_500, 10_499), "E"),  # a firing: its thrust falls all the way
-    Period((10_500, ROWS - 1), "A"),
+    Period((10_500, 10_799), "A"),
+    Period((10_800, 11_599), "F"),  # only slow channels change
+    Period((11_600, ROWS - 1), "A"),
 )
-# Value in each pattern. The currents climb like a staircase.
+# Value in each pattern, and in F the same as in A. The currents climb like a staircase.
 STEADY = {
     "IT-1": dict(A=0, B=1, C=4, D=8, E=0),
     "IT-2": dict(A=0, B=0, C=2, D=3, E=0),
@@ -236,6 +239,7 @@ STEADY = {
     "XV-3": dict(A=1, B=1, C=1, D=1, E=0),
 }
 FALLING = {"FT-1": (1_000, 600), "PC-1": (60, 40)}  # first and last value in the firing, 0 elsewhere
+RAMPS = {"RT-1": (60, 10), "RT-2": (80, 50)}  # rows to reach the value it has in F, 0 elsewhere
 NOISY = [f"NT-{i}" for i in range(1, 21)]
 MAX_LAG = 8  # rows between the start of a period and the last channel to follow
 
@@ -255,11 +259,16 @@ def make_phased_dataset(seed: int = 0) -> tuple[pl.DataFrame, PhasedTruth]:
     def noise(name: str, size: float = 0.02) -> np.ndarray:
         return make_stream(seed, name).normal(0, size, ROWS)
 
-    values = {name: np.array([steady[x] for x in letters], float)[lagged(name)] for name, steady in STEADY.items()}
+    patterns = {name: steady | {"F": steady["A"]} for name, steady in STEADY.items()}
+    values = {name: np.array([steady[x] for x in letters], float)[lagged(name)] for name, steady in patterns.items()}
     firing_first, firing_last = next(period.rows for period in PERIODS if period.letter == "E")
     for name, ends in FALLING.items():
         fires = np.array(letters)[lagged(name)] == "E"
         values[name] = np.where(fires, np.interp(row, (firing_first, firing_last), ends), 0)
+
+    for name, (rows, value) in RAMPS.items():
+        target = np.where(np.array(letters)[lagged(name)] == "F", value, 0)
+        values[name] = np.convolve(target, np.full(rows, 1 / rows))[:ROWS]
 
     # Changes in one signal only, which start nothing.
     values["VT-9"] = np.where((row >= 6_300) & (row < 6_700), 7.0, 5.0)
@@ -286,8 +295,11 @@ def make_phased_dataset(seed: int = 0) -> tuple[pl.DataFrame, PhasedTruth]:
             values[name][first : first + 100] = 0
     values["LT-1 (in)"] = values["LT-1 (cm)"] / 2.54
 
-    levels = {name: {x: sorted(set(steady.values())).index(v) for x, v in steady.items()} for name, steady in STEADY.items()}
-    levels |= {name: {x: int(x == "E") for x in "ABCDE"} for name in FALLING}
+    levels = {
+        name: {x: sorted(set(steady.values())).index(v) for x, v in steady.items()} for name, steady in patterns.items()
+    }
+    levels |= {name: {x: int(x == "E") for x in "ABCDEF"} for name in FALLING}
+    levels |= {name: {x: int(x == "F") for x in "ABCDEF"} for name in RAMPS}
     truth = PhasedTruth(
         periods=PERIODS,
         levels=levels,
@@ -297,6 +309,7 @@ def make_phased_dataset(seed: int = 0) -> tuple[pl.DataFrame, PhasedTruth]:
         alone={"VT-9": (6_300, 6_700), "LT-1 (cm)": (1_200, 1_500), "LT-1 (in)": (1_200, 1_500), "PT-1": (5_300,)},
         glitch=("PT-1", (1_000, 1_004)),
         partly_frozen=partly_frozen,
+        ramps={name: rows for name, (rows, _) in RAMPS.items()},
     )
     cells = {TIME_COLUMN: make_time(make_stream(seed, TIME_COLUMN))} | {k: to_cells(v) for k, v in values.items()}
     return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth

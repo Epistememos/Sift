@@ -4,6 +4,16 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: exact edges (Segment, step 5 of 7)
+
+- **Changed:** `edges.py` finds where a channel really begins to change, and each phase now starts there. Each change that starts a phase keeps both rows: where it began, and where it reached its new level. `tests/synthetic.py --phases` has two more phases, which only slow ramps start. The `sift` command does not use it yet.
+- **Why:** a slow channel reaches its new level long after it starts to move, so phases started too late.
+- **Fixed in step 3:** two steady channels that differ clearly, but only for a few rows, counted as the same signal.
+- **Tests:** 502 pass (48 new), and the phase tests fail on 90 deliberately broken versions. On 6 seeds, every phase starts at most 8 rows after the answer key, which is the lag of the channels.
+- **On real data:** the 4 rocket ignitions move back by 28 to 407 rows (1 row is 1 ms), to where the force begins to rise. On NASA, 71 of 95 commands have a start within 1 second instead of 64, and still 80 within 1.5 seconds. Starts near no command or fault go from 29 to 27, of 111.
+- **Speed:** the split of the compressor takes 8 s instead of 1 s, for its 21,500 phases.
+- **Next:** step 6, names, JSON file, summary and README.
+
 ### 2027-01-01: freezes and pauses (Segment, step 4 of 7)
 
 - **Changed:** `breaks.py` finds the pauses, and the rows where every measurement is frozen. `phases.py` cuts there, and each phase says why it starts: a change, a freeze, the end of a freeze, or a pause. The `sift` command does not use it yet.
@@ -124,8 +134,10 @@ Figures come from one-off tests on synthetic signals, not included in this repos
 - **Why not only high and low (changed 2027-01-01):** on the NASA runs, 100 of 193 phase starts were near no command or fault, against 23 of 99 with several levels. A current that climbs like a staircase also showed only one of its steps.
 - **How many must agree:** 10% of the channels with a say, and at least 2. With about 20 channels, two often change together by chance.
 - **Close enough to be together:** 0.5 s or 5 rows, whichever is longer. Each channel counts once per change, or a short phase would lose its end.
-- **Where a phase starts (until step 5 makes it exact):** at the second change of the group, so a lone one just before does not move it.
-- **Same signal:** one channel is the other times a number plus another, with no more difference than rounding explains. Two sensors that only follow each other, such as thrust and pressure, both count. So do on/off channels that always switch together, because their values cannot tell two valves from one recorded twice.
+- **Where a phase starts:** where the second channel of the group begins to change, so a lone one just before does not move it.
+- **Where a channel begins to change:** the first reading outside the noise of its last still moment, which lasts at least 0.25 s and the shortest phase. If there is none, or if the move takes more than 25% of the time at the old level, the row where it reached the new level is kept.
+- **Rejected for the edges:** comparing with the whole time at the old level. It went back to earlier, smaller steps, and only 69 of NASA's commands were found instead of 80. Without the 25% limit, the end of 3 firings moved 0.6 to 1.5 s too early, because thrust falls all the way.
+- **Same signal:** one channel is the other times a number plus another, with no more difference than rounding explains. Two sensors that only follow each other, such as thrust and pressure, both count. So do on/off channels that always switch together, because their values cannot tell two valves from one recorded twice. Two sensors with noise under 0.2 of their last digit do count as one.
 - **Shortest phase:** 0.1 s and 3 rows. A phase with too few rows for a calculation is marked as too short to study.
 - **Freezes:** cut out if every measurement froze, and at least 2 did. If only some froze, they have no say meanwhile. An event of on/off channels only is kept, because it can be a real fault of the machine.
 - **Edge of a freeze:** the rows where all its channels are frozen. A channel that recovers later has no say until then, and its jump is not a change.

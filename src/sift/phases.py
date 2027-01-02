@@ -1,12 +1,13 @@
 """Split a recording into phases, which start where the levels of several channels change together."""
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from sift.breaks import find_frozen_rows, find_pauses, hide_frozen
-from sift.levels import UNKNOWN
+from sift.edges import find_onset
+from sift.levels import UNKNOWN, count_rows
 from sift.shared import SharedFreeze
 from sift.stats import NS_PER_S
 
@@ -25,6 +26,8 @@ class PhaseLimits:
     min_frozen: int = 2  # measurements, before a freeze is cut out
     pause_seconds: float = 1  # a pause must last this long, and this many usual steps
     pause_steps: float = 100
+    still_seconds: float = 0.25  # how long a channel must hold still before a change, to see where it begins
+    max_move: float = 0.25  # longest move to a new level, as a share of the time at the old one
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,7 @@ class Switch:
 
     row: int  # first row at the new level
     channel: str
+    began: int | None = None  # row where it began to leave the old level, if it started a phase
 
 
 @dataclass(frozen=True)
@@ -75,13 +79,15 @@ def split_phases(
     groups = group_switches(switches, voters, time_ns, np.array([*breaks, time_ns.size]), limits)
     # A phase starts at the second change, in case the first is a lone one that came just before.
     starts = keep_apart({group[:2][-1].row: group for group in groups}, [*breaks, time_ns.size], min_rows)
+    used = {switch for group in starts.values() for switch in group}
+    unused = tuple(switch for switch in switches if switch not in used)
+    still_rows = max(min_rows, count_rows(time_ns, limits.still_seconds))
+    starts = move_starts(starts, values, voters, list(breaks), min_rows, still_rows, limits.max_move)
     edges = sorted(breaks.keys() | starts.keys())
     phases = tuple(
         Phase(first, after - 1, breaks.get(first, "change"), starts.get(first, ()))
         for first, after in zip(edges, [*edges[1:], time_ns.size])
     )
-    used = {switch for group in starts.values() for switch in group}
-    unused = tuple(switch for switch in switches if switch not in used)
     return Split(phases, count_needed(len(voters), limits), same_signal, unused)
 
 
@@ -151,6 +157,36 @@ def keep_apart(
     return kept
 
 
+def move_starts(
+    starts: dict[int, tuple[Switch, ...]],
+    values: dict[str, np.ndarray],
+    levels: dict[str, np.ndarray],
+    breaks: list[int],
+    min_rows: int,
+    still_rows: int,
+    max_move: float,
+) -> dict[int, tuple[Switch, ...]]:
+    """Move each start back to where its channels begin to change, without making a phase too short."""
+    changes = {name: np.flatnonzero(level[1:] != level[:-1]) + 1 for name, level in levels.items()}
+    moved, previous = {}, 0
+    for row, group in starts.items():
+        last_break = breaks[bisect_right(breaks, row) - 1]
+        previous = max(previous, last_break)
+        began = []
+        for switch in group:
+            rows = changes[switch.channel]
+            index = np.searchsorted(rows, switch.row)
+            # How long the channel was at its old level, without going past a break.
+            since = max(last_break, int(rows[index - 1]) if index else 0)
+            onset = find_onset(values[switch.channel], since, switch.row, still_rows, max_move)
+            began.append(replace(switch, began=onset))
+        # Again the second one, so that a lone channel does not decide.
+        onset = sorted(switch.began for switch in began)[:2][-1]
+        previous = max(onset, previous + min_rows)
+        moved[previous] = tuple(began)
+    return moved
+
+
 def find_same_signals(values: dict[str, np.ndarray]) -> dict[str, str]:
     """Return the channels that repeat an earlier one, for example in another unit."""
     steps = {name: smallest_step(channel) for name, channel in values.items()}
@@ -188,7 +224,9 @@ def fits(a: np.ndarray, b: np.ndarray, step_a: float, step_b: float) -> bool:
     if not a.any() or not b.any():
         return False
     factor = (a @ b) / (a @ a)
-    # Rounding to a step leaves an error of step / sqrt(12) on average.
-    rounding = np.hypot(step_b, factor * step_a) / np.sqrt(12)
-    mismatch = np.sqrt(np.mean((b - factor * a) ** 2))
-    return bool(mismatch <= MAX_MISMATCH * np.hypot(rounding, PRECISION * np.ptp(b)))
+    mismatch = np.abs(b - factor * a)
+    step_a, precision = abs(factor) * step_a, PRECISION * np.ptp(b)
+    # Rounding to a step leaves an error of half a step at most, and of step / sqrt(12) on average.
+    largest = (step_a + step_b) / 2 + precision
+    average = np.hypot(step_a, step_b) / np.sqrt(12) + precision
+    return bool(mismatch.max() <= MAX_MISMATCH * largest and np.sqrt(np.mean(mismatch**2)) <= MAX_MISMATCH * average)

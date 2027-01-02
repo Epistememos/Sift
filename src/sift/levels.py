@@ -33,8 +33,13 @@ class Levels:
 
 def shortest_rows(time_ns: np.ndarray, limits: LevelLimits = LevelLimits()) -> int:
     """Convert the shortest time a level must last into rows."""
+    return max(limits.min_rows, count_rows(time_ns, limits.min_seconds))
+
+
+def count_rows(time_ns: np.ndarray, seconds: float) -> int:
+    """Return how many rows usually cover this time, or 0 if the times do not tell."""
     step = np.median(np.diff(time_ns)) if time_ns.size > 1 else 0
-    return max(limits.min_rows, int(np.ceil(limits.min_seconds * NS_PER_S / step)) if step else 0)
+    return int(np.ceil(seconds * NS_PER_S / step)) if step else 0
 
 
 def find_levels(values: np.ndarray, min_rows: int, limits: LevelLimits = LevelLimits()) -> Levels:

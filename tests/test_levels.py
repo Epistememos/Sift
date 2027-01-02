@@ -160,7 +160,7 @@ def test_phased_recording_matches_its_answer_key(name: str) -> None:
     found = find_levels(DATA[name].cast(pl.Float64).to_numpy(), 10)
     frozen = {n: TRUTH.partly_frozen[1] for n in TRUTH.partly_frozen[0]}.get(name, (ROWS, ROWS))
     for period in TRUTH.periods:
-        rows = np.arange(period.rows[0] + MAX_LAG, period.rows[1] + 1)
+        rows = np.arange(period.rows[0] + MAX_LAG + TRUTH.ramps.get(name, 0), period.rows[1] + 1)
         rows = rows[(rows < frozen[0]) | (rows > frozen[1])]
         if period.letter:
             assert np.all(found.by_row[rows] == TRUTH.levels[name][period.letter]), period
