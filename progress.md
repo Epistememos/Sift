@@ -4,6 +4,20 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: split on named columns (Segment, new step 2 of 6)
+
+- **Changed:** `columns.py` reads the named columns (on/off, text, or a measurement with clear levels) and finds their changes. `phases.py` joins these with the freezes and pauses, and each phase keeps the changes that started it. The `sift` command does not use it yet.
+- **A change inside a full freeze** starts nothing. One less than 0.1 s or 3 rows after a freeze or a pause belongs to it.
+- **A named column that freezes with a few others** starts its phase when it moves again. Hiding it would lose the phase, so `hide_frozen` is gone.
+- **Bug found on the compressor:** a measurement that changed during a pause made Sift crash. Fixed, with a test.
+- **Tests:** 492 pass. All 42 deliberately broken versions of `columns.py` and `phases.py` are caught.
+- **Synthetic recording:** the text column gives the answer key exactly, on 3 seeds.
+- **Real recordings:** the NASA relay columns find 95 of 95 commands within 1 second, and 98 of 99 starts are near a logged event. Each rocket firing has one start and one end, with the thrust or the pressure. The compressor takes 0.7 s on one column.
+- **Step numbers:** the first version merged close numbers without a warning. On the 80 pump tests, `State` changes 4,804 times and gave 2,529 phases. With the new rule (see the decisions) it gives 4,644, and the other 160 changes are too close to another one.
+- **Limit:** a middle level held for less than about a quarter of the time at the levels around it counts as part of the move, without a warning. A move longer than that can start two phases instead of one.
+- **Limit:** text in a column that also has numbers counts as an error, not as a state.
+- **Next:** step 3, splitting from a log.
+
 ### 2027-01-01: automatic splitting removed (Segment, new step 1 of 6)
 
 - **Changed:** `phases.py` only splits at shared freezes and pauses. The agreement between channels and the search for repeated signals are gone, with their 4 limits. `levels.py`, `edges.py` and the part of `breaks.py` that hides frozen channels stay for step 2, but nothing uses them yet.
@@ -162,6 +176,7 @@ Replaces the automatic splitting below.
 - **Why:** the phases of a test depend on who reads it. Automatic splitting failed on all three new sources, and ranking the changes failed on one of two. On NASA, the relay columns alone found 95 of 95 commands.
 - **How a recording is split:** where the columns named by the user change, or at the times of a log. Sift suggests the columns that look like commands or states. If nothing is named, it does not split.
 - **On/off and text columns:** every change starts a phase, at that row. **Measurements with clear levels:** a change of level, moved back to where it begins. A measurement without clear levels is refused.
+- **Step numbers:** in a column of whole numbers that changes in at most 10% of its rows, every change counts. Sift already used this 10% to tell that a channel seldom changes. Of the other whole-number columns in the NASA and CNC files, only a commanded feed rate is under it, and the nearest sensor is at 10.2%. A slow sensor in whole degrees would start a phase at every degree, if it is named.
 - **Several columns:** a change in any of them starts a phase. Asking for all would miss a valve that moves alone.
 - **Changes less than 0.1 s or 3 rows apart** count as one. A glitch that returns to the same values starts nothing.
 - **Freezes and pauses** split as before.

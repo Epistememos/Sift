@@ -12,6 +12,8 @@ def find_onset(values: np.ndarray, start: int, row: int, still_rows: int, max_sh
     It is the first reading that leaves the noise of the last still moment. Without one, or if the
     move takes more than `max_share` of the time at the old level, `row` itself is returned.
     """
+    if start == row:
+        return row
     # A longer move has its last still moment before these rows.
     first = max(start, row - int(max_share * (row - start)) - still_rows)
     rows = np.flatnonzero(~np.isnan(values[first:row])) + first

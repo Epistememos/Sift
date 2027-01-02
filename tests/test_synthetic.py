@@ -132,7 +132,7 @@ def test_only_a_freeze_or_a_pause_separates_equal_patterns() -> None:
 
 
 def test_every_channel_of_the_phased_recording_has_an_answer() -> None:
-    known = PHASES.levels.keys() | PHASES.no_say | set(PHASES.same_signal) | PHASES.alone.keys()
+    known = PHASES.levels.keys() | PHASES.no_say | set(PHASES.same_signal) | PHASES.alone.keys() | {"MODE"}
     assert set(PHASED.columns[1:]) == known
     assert not PHASES.levels.keys() & PHASES.no_say
 

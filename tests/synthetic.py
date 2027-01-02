@@ -240,6 +240,9 @@ STEADY = {
 }
 FALLING = {"FT-1": (1_000, 600), "PC-1": (60, 40)}  # first and last value in the firing, 0 elsewhere
 RAMPS = {"RT-1": (60, 10), "RT-2": (80, 50)}  # rows to reach the value it has in F, 0 elsewhere
+# A text column, which changes at the exact row. It has blank cells, and a glitch of 4 rows.
+MODE = dict(A="Idle", B="Ramp up", C="Half power", D="Full power", E="Firing", F="Heating")
+MODE_GLITCH = (4_000, 4_003)
 NOISY = [f"NT-{i}" for i in range(1, 21)]
 MAX_LAG = 8  # rows between the start of a period and the last channel to follow
 
@@ -311,7 +314,11 @@ def make_phased_dataset(seed: int = 0) -> tuple[pl.DataFrame, PhasedTruth]:
         partly_frozen=partly_frozen,
         ramps={name: rows for name, (rows, _) in RAMPS.items()},
     )
+    mode = np.array([MODE[x] for x in letters], object)[np.searchsorted(starts, row, side="right") - 1]
+    mode[MODE_GLITCH[0] : MODE_GLITCH[1] + 1] = "Idle"
+    mode[2_500:2_600] = None
     cells = {TIME_COLUMN: make_time(make_stream(seed, TIME_COLUMN))} | {k: to_cells(v) for k, v in values.items()}
+    cells["MODE"] = mode
     return pl.DataFrame(cells, schema=dict.fromkeys(cells, pl.String)), truth
 
 
