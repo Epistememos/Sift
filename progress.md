@@ -4,6 +4,15 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: trial of a ranking, and of columns named by the user
+
+- **Changed:** this file only. Both trials are one-off scripts, and Sift is the same.
+- **Ranking: stopped.** Keeping only the strongest changes, as many as the experts marked, had to give at least 60% real ones on both sources. Bosch gives 64% (luck 16%), the CNC mill 24% (luck 13%).
+- **Named columns on NASA:** the 33 columns with the position of a relay or breaker find all 95 commands within 1 second, and 103 of their 104 changes are near a logged event. The best automatic result was 71 of 95.
+- **Named columns on the CNC mill:** the program line number finds all 71 changes, but it changes 2,889 times. Such a column needs a person to say which lines belong together.
+- **Limit of this trial:** a relay position follows its command almost by definition. It shows that such columns are enough, not that every recording has them.
+- **Next:** decide how phases are split, then step 6.
+
 ### 2027-01-01: test on recordings Sift has never seen: failed
 
 - **Changed:** this file only. Sift ran once on 1,191 new recordings with its limits unchanged, and without an error. The pass marks were written before (see the decisions).
