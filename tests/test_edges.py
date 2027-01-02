@@ -4,7 +4,6 @@ import numpy as np
 import pytest
 
 from sift.edges import find_onset
-from sift.phases import PhaseLimits, Split, split_phases
 
 # Any warning from NumPy means a case was not handled.
 pytestmark = pytest.mark.filterwarnings("error")
@@ -110,66 +109,3 @@ def test_blank_cells_at_the_edge() -> None:
 @pytest.mark.parametrize("start", [START, START - 1])
 def test_very_short_old_level(start: int) -> None:
     assert onset(ramp(3, 0.02), START + 2, start=start) in (START, START + 1, START + 2)
-
-
-# In a split
-
-
-def split(*signals: np.ndarray, pause: int | None = None, min_rows: int = 10, **limits: float) -> Split:
-    """Split a recording where a channel reaches its new level at 90% of the way."""
-    names = [chr(ord("a") + i) for i in range(len(signals))]
-    levels = {name: (values > 0.9 * np.nanmax(values)).astype(int) for name, values in zip(names, signals)}
-    time_ms = ROW * 10
-    if pause:
-        time_ms[pause:] += 5_000
-    return split_phases(dict(zip(names, signals)), levels, time_ms * 10**6, min_rows, limits=PhaseLimits(**limits))
-
-
-def test_phase_starts_where_the_second_channel_begins() -> None:
-    early, late = np.roll(ramp(80), -5), np.roll(ramp(60), 2)
-    found = split(early, late)
-    assert found.phases[1].first_row == START + 2 and found.phases[0].last_row == START + 1
-    assert [(s.channel, s.began) for s in found.phases[1].started_by] == [("b", START + 2), ("a", START - 5)]
-    assert all(s.row > s.began + 50 for s in found.phases[1].started_by)
-
-
-def test_start_does_not_cross_a_pause() -> None:
-    signals = ramp(80), np.roll(ramp(60), 2)
-    # After the pause there is no still moment.
-    after = split(*signals, pause=START + 20).phases
-    assert [phase.reason for phase in after] == ["recording_start", "pause", "change"]
-    assert all(switch.began == switch.row for switch in after[2].started_by)
-    assert after[2].first_row == after[2].started_by[1].row
-
-
-def test_start_leaves_enough_rows_after_a_pause() -> None:
-    # Only 4 readings after the pause before it moves, and then nothing for long.
-    values = np.where(ROW < 1_004, 0.0, np.where(ROW < 1_060, 5.0, 10.0))
-    values[1_005:1_060] = np.nan
-    found = split(values, values * (1 + ROW % 2 / 100), pause=1_000, max_move=1)
-    assert [switch.began for switch in found.phases[2].started_by] == [1_004, 1_004]
-    assert found.phases[2].first_row == 1_010
-
-
-def test_slow_change_that_began_before_the_last_phase() -> None:
-    jumps = [np.where(ROW < START + 10, 0, 10 + i * (ROW % (5 + i)) / 100) for i in range(2)]
-    found = split(*jumps, ramp(80), np.roll(ramp(90), 1))
-    assert [phase.first_row for phase in found.phases] == [0, START + 10, START + 20]
-
-
-def test_slow_and_noisy_change() -> None:
-    signals = ramp(200, 0.2), ramp(200) + np.random.default_rng(1).normal(0, 0.2, ROWS)
-    assert 0 <= split(*signals).phases[1].first_row - START <= 30
-    assert 0 <= split(*signals, min_rows=25, still_seconds=0.02).phases[1].first_row - START <= 30
-
-
-def test_still_moment_can_be_short() -> None:
-    signals = [ramp(60, 0.02) + 1.5 * (ROW >= START - 100), np.roll(ramp(60), 1)]
-    assert all(abs(switch.began - START) <= 2 for switch in split(*signals).phases[1].started_by)
-
-
-def test_long_move_after_a_short_level_is_not_followed() -> None:
-    # 100 rows down, then 80 rows or more to climb back.
-    signals = [np.interp(ROW, (999, 1_000, 1_100, 1_180 + i), (10, 0, 0, 10)) for i in (0, 20)]
-    last = split(*signals).phases[2]
-    assert all(switch.began == switch.row for switch in last.started_by)

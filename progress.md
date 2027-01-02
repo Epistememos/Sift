@@ -4,6 +4,14 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: automatic splitting removed (Segment, new step 1 of 6)
+
+- **Changed:** `phases.py` only splits at shared freezes and pauses. The agreement between channels and the search for repeated signals are gone, with their 4 limits. `levels.py`, `edges.py` and the part of `breaks.py` that hides frozen channels stay for step 2, but nothing uses them yet.
+- **Why:** it failed on recordings it had never seen (see the decisions).
+- **Tests:** 438 pass. There were 502: most tests of the removed rules are gone. All 30 deliberately broken versions of `phases.py` and `breaks.py` are caught.
+- **Real recordings:** the compressor still has its 9 freezes cut out and its 205 pauses, 3 of them exactly where a freeze ends. The 4 rocket firings and the 16 NASA runs stay in one piece.
+- **Next:** step 2, splitting on the columns named by the user.
+
 ### 2027-01-01: trial of a ranking, and of columns named by the user
 
 - **Changed:** this file only. Both trials are one-off scripts, and Sift is the same.
@@ -147,6 +155,21 @@ Most recent first.
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
 
+### Phases chosen by the user (2027-01-01)
+
+Replaces the automatic splitting below.
+
+- **Why:** the phases of a test depend on who reads it. Automatic splitting failed on all three new sources, and ranking the changes failed on one of two. On NASA, the relay columns alone found 95 of 95 commands.
+- **How a recording is split:** where the columns named by the user change, or at the times of a log. Sift suggests the columns that look like commands or states. If nothing is named, it does not split.
+- **On/off and text columns:** every change starts a phase, at that row. **Measurements with clear levels:** a change of level, moved back to where it begins. A measurement without clear levels is refused.
+- **Several columns:** a change in any of them starts a phase. Asking for all would miss a valve that moves alone.
+- **Changes less than 0.1 s or 3 rows apart** count as one. A glitch that returns to the same values starts nothing.
+- **Freezes and pauses** split as before.
+- **Steps:** 1 remove the automatic splitting, 2 named columns, 3 log, 4 suggestions, 5 command, JSON file, summary and README, 6 final test.
+- **Final test:** two new public sources with documented command or state columns, found before step 4. At least 90% of those that change must be suggested (under 70% is a fail), and at least half of the suggestions must be such columns (under 25% is a fail).
+- **Sealed recordings:** kept for the steps that relate the sensors, because Bosch has no command column and the CNC mill only has its own labels.
+- **Limits:** without commands or a log, a recording stays in one piece. Sift cannot tell if the wrong column was named.
+
 ### Test on recordings Sift has never seen (2027-01-01)
 
 Written before downloading the data. The limits are those of commit `df06ece`.
@@ -161,7 +184,9 @@ Written before downloading the data. The limits are those of commit `df06ece`.
 - **Hidden from Sift:** the labels, and the program line number of the CNC mill.
 - **After the run:** a rule changes only if the cause of a failure is understood, and it must still pass all earlier tests.
 
-### Splitting a recording into phases (2026-12-31, in progress)
+### Automatic splitting (2026-12-31, abandoned 2027-01-01)
+
+The levels, edges, freezes and pauses are still used. The agreement between channels and the repeated signals are gone.
 
 - **What starts a phase:** several channels that change together. A change in a single channel is reported but starts nothing. Two columns with the same signal in different units count as one channel. The user can also name the channels to use.
 - **How a change is found:** each channel has as many levels as it shows. Two levels are separated by a gap in the values that the channel only crosses. In trials, this found exactly one start and one end in each of the 4 rocket firings. Comparing the values just before and just after each row, or using the `ruptures` library, cut a firing into many pieces, because thrust falls all the way through it.
