@@ -4,6 +4,17 @@ Most recent first.
 
 ## Log
 
+### 2027-01-01: test on recordings Sift has never seen: failed
+
+- **Changed:** this file only. Sift ran once on 1,191 new recordings with its limits unchanged, and without an error. The pass marks were written before (see the decisions).
+- **Bosch pumps (80 tests): fail.** 42% of 4,804 labelled changes found (luck 12%), where under 50% is a fail. 69% of 3,225 starts are near a labelled change (luck 16%), just under the 70% needed.
+- **CNC mill (9 runs): fail.** 85% of 71 changes found, but random starts find 65%, because Sift cuts far too often: only 17% of 724 starts are near a change (luck 11%).
+- **UCI rig (1,102 cycles): fail.** 28% of neighbouring cycles have the same number of phases, where 90% was needed. Still, 95% of the starts have a match within 0.5 s in the next cycle.
+- **Cause 1, one event cut several times:** while pressures settle after a change, they cross more levels. On the UCI rig, 39% of starts come less than 0.5 s after another one.
+- **Cause 2, two columns for one thing:** the commanded and the actual position of a CNC axis count as two sensors that agree. That pair alone gives 178 of the 600 wrong starts.
+- **Cause 3, small or lone changes:** of the 2,772 changes missed on the pumps, 843 cross a level in a single sensor, 1,247 move a sensor without crossing a level, and 549 show in no sensor. The last two come from a rough check.
+- **Next:** fix the causes one at a time, before step 6. The sealed recordings stay closed.
+
 ### 2027-01-01: exact edges (Segment, step 5 of 7)
 
 - **Changed:** `edges.py` finds where a channel really begins to change, and each phase now starts there. Each change that starts a phase keeps both rows: where it began, and where it reached its new level. `tests/synthetic.py --phases` has two more phases, which only slow ramps start. The `sift` command does not use it yet.
@@ -126,6 +137,20 @@ Most recent first.
 ## Design decisions
 
 Figures come from one-off tests on synthetic signals, not included in this repository.
+
+### Test on recordings Sift has never seen (2027-01-01)
+
+Written before downloading the data. The limits are those of commit `df06ece`.
+
+- **Why:** the limits of the Segment step were chosen and checked on the same three sources, so their results say little about other machines.
+- **Run now:** Bosch hydraulic pump tests V35 and V36 (80 tests), the odd runs of the Michigan CNC mill (9), and the first half of the cycles of the UCI hydraulic rig.
+- **Sealed until the end of step 7:** the 320 other Bosch tests, the even CNC runs, and the second half of the UCI cycles. Nobody opens them or runs Sift on them before.
+- **Bosch and CNC:** at least 70% of the labelled changes have a start close to them, and at least 70% of the starts are close to a labelled change. Close means 0.5 s for Bosch and 1 s for CNC. Under 50% is a fail.
+- **UCI:** at least 90% of neighbouring cycles in the same condition have the same number of phases. Under 70% is a fail.
+- **In between:** needs work, not a pass.
+- **Luck:** the same number of starts, placed at random. Less than twice as good is a fail, whatever the score.
+- **Hidden from Sift:** the labels, and the program line number of the CNC mill.
+- **After the run:** a rule changes only if the cause of a failure is understood, and it must still pass all earlier tests.
 
 ### Splitting a recording into phases (2026-12-31, in progress)
 
